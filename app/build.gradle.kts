@@ -30,10 +30,11 @@ android {
     if (releaseStore != null) {
         signingConfigs.create("prototype") {
             storeFile = file(releaseStore)
-            storePassword = providers.environmentVariable("RELEASE_STORE_PASSWORD")
+            val pass = providers.environmentVariable("RELEASE_STORE_PASSWORD")
                 .orElse(providers.environmentVariable("SKYDROID_PASSWORD")).get()
-            keyAlias = providers.environmentVariable("RELEASE_KEY_ALIAS").orElse("skydroid").get()
-            keyPassword = providers.environmentVariable("RELEASE_KEY_PASSWORD").orElse(storePassword).get()
+            storePassword = pass
+            keyAlias = providers.environmentVariable("RELEASE_KEY_ALIAS").orNull ?: "skydroid"
+            keyPassword = providers.environmentVariable("RELEASE_KEY_PASSWORD").orNull ?: pass
         }
     }
     buildTypes {
