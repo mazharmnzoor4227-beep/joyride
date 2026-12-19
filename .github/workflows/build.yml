@@ -21,11 +21,15 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Android SDK 37 & Build Tools 36.0.0
+      - name: Install Android SDK components
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0" "platform-tools"
+          ls -la "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" || true
+          PLAT37=$("$SDKMANAGER" --list --channel=3 | awk '/platforms;android-37/{print $1; exit}')
+          echo "Detected platform 37 package: ${PLAT37:-none}"
+          "$SDKMANAGER" ${PLAT37:+"$PLAT37"} "platforms;android-36" "build-tools;36.0.0" "platform-tools" || true
+          ls -la "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" || true
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
