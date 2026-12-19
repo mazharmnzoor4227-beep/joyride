@@ -59,6 +59,14 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         pointer.point(x, y, press, travelMs)
     }
 
+    fun glideTo(x: Float, y: Float, travelMs: Long = 140) {
+        pointer.glideTo(x, y, travelMs)
+    }
+
+    fun tapPulse(x: Float, y: Float) {
+        pointer.tapPulse(x, y)
+    }
+
     fun targetChanged(available: Boolean) {
         ink.clear()
         pointer.targetChanged(available)

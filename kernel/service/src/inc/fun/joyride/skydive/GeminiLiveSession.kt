@@ -47,6 +47,7 @@ internal class GeminiLiveSession(
     private val main = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
     @Volatile private var connected = false
+    @Volatile private var executingTools = false
     @Volatile private var webSocket: WebSocket? = null
 
     private val wsExecutor = Executors.newSingleThreadExecutor { Thread(it, "Gemini-ToolWorker") }
@@ -66,7 +67,7 @@ internal class GeminiLiveSession(
         onStopped = { finish(null) },
         onResized = onResized,
         onPassiveFrame = { jpeg ->
-            if (connected && !closed.get()) sendVideoFrame(jpeg)
+            if (connected && !executingTools && !closed.get()) sendVideoFrame(jpeg)
         }
     )
 
@@ -160,42 +161,45 @@ internal class GeminiLiveSession(
 
     private fun handleToolCalls(calls: List<ToolCallRequest>) {
         wsExecutor.execute {
-            for (call in calls) {
-                if (closed.get()) return@execute
-                val latch = java.util.concurrent.CountDownLatch(1)
-                var resultJson = JSONObject().put("ok", false).put("error", "Session ended")
-                var settleMs = 240L
-                main.post {
-                    if (closed.get()) {
-                        latch.countDown()
-                    } else {
-                        onExecuteTool(call) { out, delayMs ->
-                            resultJson = out
-                            settleMs = delayMs
+            executingTools = true
+            try {
+                for (call in calls) {
+                    if (closed.get()) return@execute
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    var resultJson = JSONObject().put("ok", false).put("error", "Session ended")
+                    var settleMs = 80L
+                    main.post {
+                        if (closed.get()) {
                             latch.countDown()
+                        } else {
+                            onExecuteTool(call) { out, delayMs ->
+                                resultJson = out
+                                settleMs = delayMs
+                                latch.countDown()
+                            }
                         }
                     }
-                }
-                runCatching { latch.await(8, TimeUnit.SECONDS) }
-                if (closed.get()) return@execute
+                    runCatching { latch.await(10, TimeUnit.SECONDS) }
+                    if (closed.get()) return@execute
 
-                // Let the Android UI settle after the gesture/app-launch, grab a fresh post-action
-                // screenshot, send it before toolResponse so Gemini verifies the updated screen.
-                if (settleMs > 0L) {
-                    runCatching { Thread.sleep(settleMs) }
-                }
-                if (closed.get()) return@execute
+                    if (settleMs > 0L) {
+                        runCatching { Thread.sleep(settleMs) }
+                    }
+                    if (closed.get()) return@execute
 
-                val freshFrame = screen.grabFrame(
-                    afterMs = SystemClock.uptimeMillis() - minOf(settleMs, 150L),
-                    waitMs = 350L
-                )
-                if (freshFrame != null) {
-                    sendVideoFrame(freshFrame)
-                    resultJson.put("screenshot_updated", true)
+                    val freshFrame = screen.grabFrame(
+                        afterMs = SystemClock.uptimeMillis() - 120L,
+                        waitMs = 350L
+                    )
+                    if (freshFrame != null) {
+                        sendVideoFrame(freshFrame)
+                        resultJson.put("screenshot_updated", true)
+                    }
+                    val reply = GeminiLiveProtocol.buildToolResponseMessage(call.id, call.name, resultJson)
+                    webSocket?.send(reply)
                 }
-                val reply = GeminiLiveProtocol.buildToolResponseMessage(call.id, call.name, resultJson)
-                webSocket?.send(reply)
+            } finally {
+                executingTools = false
             }
         }
     }
@@ -264,16 +268,38 @@ internal class GeminiLiveSession(
 
         audioInThread = Thread({
             val chunk = ByteArray(2560) // 80ms @ 16kHz 16-bit mono
+            val silence = ByteArray(2560)
+            var lastVoiceMs = 0L
             while (!closed.get()) {
                 val read = recorder.read(chunk, 0, chunk.size)
                 if (read > 0 && connected && !closed.get()) {
-                    sendAudioChunk(chunk, read)
+                    val now = SystemClock.uptimeMillis()
+                    val rms = pcmRms(chunk, read)
+                    if (rms >= 160.0) {
+                        lastVoiceMs = now
+                        sendAudioChunk(chunk, read)
+                    } else if (lastVoiceMs > 0L && now - lastVoiceMs <= 1200L) {
+                        sendAudioChunk(silence, read)
+                    }
                 } else if (read < 0) {
                     Log.w("Joyride", "AudioRecord read error: $read")
                     break
                 }
             }
         }, "Gemini-Mic").apply { start() }
+    }
+
+    private fun pcmRms(buf: ByteArray, length: Int): Double {
+        var sumSq = 0.0
+        val samples = length / 2
+        if (samples <= 0) return 0.0
+        var i = 0
+        while (i + 1 < length) {
+            val sample = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xff)).toDouble()
+            sumSq += sample * sample
+            i += 2
+        }
+        return kotlin.math.sqrt(sumSq / samples)
     }
 
     private fun startAudioOutput() {

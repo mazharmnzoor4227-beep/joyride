@@ -75,7 +75,13 @@ class ProtocolTest {
         assertTrue(talk.getJSONObject("systemInstruction").toString().contains("Hindi/Urdu"))
 
         val declarations = talk.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
-        assertEquals(8, declarations.length())
+        assertEquals(9, declarations.length())
+        val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }
+        assertTrue("tap_element" in names)
+        assertTrue("get_screen" in names)
+        val vad = talk.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
+        assertEquals("START_SENSITIVITY_LOW", vad.getString("startOfSpeechSensitivity"))
+        assertEquals(700, vad.getInt("silenceDurationMs"))
     }
 
     @Test fun parsesServerSetupToolCallAudioAndError() {

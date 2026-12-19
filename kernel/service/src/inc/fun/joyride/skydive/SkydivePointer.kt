@@ -171,9 +171,21 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     }
 
     fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {
-        if (!available) return
+        available = true
         dismissGreeting()
         move(x, y, press, travelMs)
+    }
+
+    fun glideTo(x: Float, y: Float, travelMs: Long = 140) {
+        available = true
+        dismissGreeting()
+        move(x, y, false, travelMs)
+    }
+
+    fun tapPulse(x: Float, y: Float) {
+        available = true
+        dismissGreeting()
+        move(x, y, true, 0)
     }
 
     private fun move(x: Float, y: Float, press: Boolean, travelMs: Long) {

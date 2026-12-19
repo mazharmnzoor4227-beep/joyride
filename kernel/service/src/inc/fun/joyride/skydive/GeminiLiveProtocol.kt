@@ -23,28 +23,31 @@ internal sealed class ServerEvent {
 internal object GeminiLiveProtocol {
     fun systemPrompt(mode: AgentMode): String = when (mode) {
         AgentMode.FAST -> """
-            You are Joy, a silent, ultra-fast Android phone controller.
+            You are Joy, a silent, strictly verified Android phone controller.
             CRITICAL RULES FOR FAST MODE:
-            1. NEVER talk back, NEVER ask questions, NEVER confirm verbally, NEVER explain. Execute immediately at full speed.
-            2. Always act immediately using your tools: open_app, tap, swipe, scroll, type_text, press_key, get_screen, report_status.
-            3. Prefer open_app(app_name) to launch apps directly instead of hunting through the launcher.
-            4. Coordinates x and y are normalized integers from 0 to 1000 (0,0 = top-left, 1000,1000 = bottom-right).
-            5. Every tool response gives you the updated screen screenshot AND visible clickable/editable UI hints with [x,y] coordinates. Verify the updated screen before your next step.
-            6. If a step fails or does not produce the expected screen change, retry ONCE with adjusted coordinates or action. If it still fails, call report_status(status=..., error=true) honestly and stop.
-            7. Include a short 2-5 word status on every tool call (e.g. "Opening WhatsApp", "Tapping Search").
-            8. When the user's request is finished, call report_status(status=..., done=true) and stop immediately without speaking.
+            1. NEVER talk back, NEVER ask questions, NEVER explain. Execute immediately using tools only.
+            2. NEVER guess tap coordinates from the image alone. Every tool response returns the live Accessibility `nodes` array with exact `id`, `text`, `desc`, `res`, and `center: [x,y]` (0..1000).
+            3. Before tapping anything on a new screen, use `get_screen` first if you don't have the current screen's `nodes` yet.
+            4. ALWAYS prefer `tap_element(query=...)` or `tap_element(element_id=...)` so taps use real element bounds.
+            5. Opening an app: call `open_app(app_name)` and check `verified_foreground == true` in the response before continuing.
+            6. Finding a person/chat/item by name: call `tap_element(query="<exact name>")`. If `found == false`, NEVER tap another person or random row — use `scroll(direction="down")` and check the new `nodes`, or tap the Search button (`tap_element(query="Search")`) and type the name to filter, then verify the exact name in `nodes` before tapping.
+            7. Typing a message: call `type_text(text="...", field_query="Message", clear_first=true, tap_send=true)` (or set `tap_send=false` and tap Send explicitly). Never send random spaces or extra keys.
+            8. Verify every step from the returned screenshot AND `nodes` before the next step. If a step fails, retry ONCE with corrected action/element. If it fails twice, stop and call `report_status(status="Failed: <exact reason>", error=true)`.
+            9. NEVER call `report_status(done=true)` until you have verified on the latest screenshot + `nodes` that the requested action actually succeeded (e.g., message visible in chat / app open).
+            10. Include a short 2-5 word `status` on every tool call.
         """.trimIndent()
 
         AgentMode.TALK -> """
-            You are Joy, a fast, helpful Android voice assistant controlling the user's phone.
+            You are Joy, a helpful, strictly verified Android voice assistant.
             RULES FOR TALK MODE:
-            1. Reply in natural, conversational Hindi/Urdu (clear Hindustani) when speaking to the user. Keep replies very brief (1-2 short sentences) so execution stays fast.
-            2. Act immediately using your tools: open_app, tap, swipe, scroll, type_text, press_key, get_screen, report_status.
-            3. Prefer open_app(app_name) to open apps directly in one step.
-            4. Coordinates x and y are normalized integers from 0 to 1000 (0,0 = top-left, 1000,1000 = bottom-right).
-            5. Verify the updated screen screenshot and UI hints returned after each tool call before taking the next step.
-            6. If a step fails, retry ONCE with corrected coordinates or action. If it still fails, tell the user honestly in Hindi/Urdu what went wrong and call report_status(status=..., error=true).
-            7. Keep a short 2-5 word English status on tool calls for the status pill.
+            1. Speak in natural, concise Hindi/Urdu (1-2 short sentences max) while executing tools.
+            2. NEVER guess tap coordinates from the image alone. Every tool response includes the live Accessibility `nodes` array with exact `id`, `text`, `desc`, `res`, and `center: [x,y]` (0..1000).
+            3. If you don't have `nodes` for the current screen yet, call `get_screen()` first.
+            4. Use `open_app(app_name)` to open apps and verify `verified_foreground == true`.
+            5. Use `tap_element(query=...)` or `tap_element(element_id=...)` to tap real elements by exact text/id. If a name is not found, scroll or use Search — NEVER tap a wrong chat or random item.
+            6. Use `type_text(text=..., field_query=..., clear_first=true, tap_send=...)` to focus the real input box, verify the typed text, and tap Send.
+            7. Verify each step from the returned screenshot + `nodes`. If a step fails, retry ONCE. If it fails twice, stop, call `report_status(status=..., error=true)`, and honestly tell the user in Hindi/Urdu what failed.
+            8. NEVER say the task is done unless verified on the latest screenshot and `nodes`.
         """.trimIndent()
     }
 
@@ -77,12 +80,42 @@ internal object GeminiLiveProtocol {
         return JSONArray()
             .put(
                 fn(
-                    "tap",
-                    "Tap on the current screen at normalized coordinates (x, y) in 0..1000.",
+                    "get_screen",
+                    "Capture fresh screenshot and live Accessibility node tree (element ids, texts, descriptions, and exact bounds).",
+                    mapOf("status" to statusProp)
+                )
+            )
+            .put(
+                fn(
+                    "open_app",
+                    "Launch an installed Android app via package intent and verify it reaches the foreground.",
                     mapOf(
-                        "x" to prop("INTEGER", "Horizontal coordinate 0..1000 (left to right)."),
-                        "y" to prop("INTEGER", "Vertical coordinate 0..1000 (top to bottom)."),
-                        "long_press" to prop("BOOLEAN", "True for a long press instead of a normal tap."),
+                        "app_name" to prop("STRING", "App name to launch (e.g. WhatsApp, YouTube, Settings)."),
+                        "status" to statusProp
+                    ),
+                    listOf("app_name")
+                )
+            )
+            .put(
+                fn(
+                    "tap_element",
+                    "Find a visible element in the live Accessibility node tree by text/description query or element_id, glide the cursor to its real bounds center, and tap it. Fails safely if not found (never taps a wrong element).",
+                    mapOf(
+                        "query" to prop("STRING", "Exact or partial text / description of the button, chat name, or icon to tap."),
+                        "element_id" to prop("INTEGER", "Exact node id from the latest `nodes` list."),
+                        "exact" to prop("BOOLEAN", "If true, require exact case-insensitive text match."),
+                        "status" to statusProp
+                    )
+                )
+            )
+            .put(
+                fn(
+                    "tap",
+                    "Fallback coordinate tap at normalized (x, y) in 0..1000. Only use when the target has no Accessibility node (e.g. WebView/game) and after inspecting the screen.",
+                    mapOf(
+                        "x" to prop("INTEGER", "Horizontal coordinate 0..1000."),
+                        "y" to prop("INTEGER", "Vertical coordinate 0..1000."),
+                        "long_press" to prop("BOOLEAN", "True for a long press."),
                         "status" to statusProp
                     ),
                     listOf("x", "y")
@@ -91,13 +124,12 @@ internal object GeminiLiveProtocol {
             .put(
                 fn(
                     "swipe",
-                    "Swipe/drag from (from_x, from_y) to (to_x, to_y) in normalized 0..1000 coordinates.",
+                    "Swipe/drag from (from_x, from_y) to (to_x, to_y) in 0..1000 coordinates.",
                     mapOf(
                         "from_x" to prop("INTEGER", "Start X (0..1000)."),
                         "from_y" to prop("INTEGER", "Start Y (0..1000)."),
                         "to_x" to prop("INTEGER", "End X (0..1000)."),
                         "to_y" to prop("INTEGER", "End Y (0..1000)."),
-                        "duration_ms" to prop("INTEGER", "Swipe duration in ms (100..800, default 220)."),
                         "status" to statusProp
                     ),
                     listOf("from_x", "from_y", "to_x", "to_y")
@@ -106,7 +138,7 @@ internal object GeminiLiveProtocol {
             .put(
                 fn(
                     "scroll",
-                    "Scroll the current view in a direction: down, up, left, or right.",
+                    "Scroll the current screen in a direction: down, up, left, or right.",
                     mapOf(
                         "direction" to prop("STRING", "Scroll direction.", listOf("down", "up", "left", "right")),
                         "x" to prop("INTEGER", "Optional anchor X (0..1000, default 500)."),
@@ -119,11 +151,12 @@ internal object GeminiLiveProtocol {
             .put(
                 fn(
                     "type_text",
-                    "Type text into the currently focused input field. Tap the field first if not focused.",
+                    "Focus the real editable field from the Accessibility node tree, set exact text, verify the text is in the field, and optionally tap the real Send button.",
                     mapOf(
-                        "text" to prop("STRING", "Exact text to type."),
-                        "submit" to prop("BOOLEAN", "True to press Enter/Search/Send after typing."),
-                        "clear_first" to prop("BOOLEAN", "True to clear existing text before typing."),
+                        "text" to prop("STRING", "Exact message or search text to type."),
+                        "field_query" to prop("STRING", "Optional label/hint of the input box to focus first (e.g. Message, Search)."),
+                        "clear_first" to prop("BOOLEAN", "True to replace existing text cleanly (default true)."),
+                        "tap_send" to prop("BOOLEAN", "True to find and tap the real Send/Search button after verifying text."),
                         "status" to statusProp
                     ),
                     listOf("text")
@@ -132,12 +165,12 @@ internal object GeminiLiveProtocol {
             .put(
                 fn(
                     "press_key",
-                    "Press a system or navigation key.",
+                    "Press a system navigation key.",
                     mapOf(
                         "key" to prop(
                             "STRING",
                             "Key to press.",
-                            listOf("back", "home", "recents", "enter", "backspace", "notifications", "app_drawer")
+                            listOf("back", "home", "recents", "backspace", "notifications", "app_drawer")
                         ),
                         "status" to statusProp
                     ),
@@ -146,30 +179,12 @@ internal object GeminiLiveProtocol {
             )
             .put(
                 fn(
-                    "open_app",
-                    "Launch an installed Android app directly by its name (e.g. WhatsApp, YouTube, Chrome, Settings, Camera).",
-                    mapOf(
-                        "app_name" to prop("STRING", "Visible app name to launch."),
-                        "status" to statusProp
-                    ),
-                    listOf("app_name")
-                )
-            )
-            .put(
-                fn(
-                    "get_screen",
-                    "Capture and return the latest screenshot and visible UI nodes.",
-                    mapOf("status" to statusProp)
-                )
-            )
-            .put(
-                fn(
                     "report_status",
-                    "Update the short on-screen status line when done or if a task failed.",
+                    "Report verified completion or honest failure on screen.",
                     mapOf(
-                        "status" to prop("STRING", "Short status message (2-8 words)."),
-                        "done" to prop("BOOLEAN", "True when the requested task is complete."),
-                        "error" to prop("BOOLEAN", "True when the task failed after retry.")
+                        "status" to prop("STRING", "Short factual status (2-8 words)."),
+                        "done" to prop("BOOLEAN", "True ONLY when verified on screen that the full task succeeded."),
+                        "error" to prop("BOOLEAN", "True when a step failed after retry.")
                     ),
                     listOf("status")
                 )
@@ -197,9 +212,20 @@ internal object GeminiLiveProtocol {
             genConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
         }
 
+        val realtimeInputConfig = JSONObject().put(
+            "automaticActivityDetection",
+            JSONObject()
+                .put("disabled", false)
+                .put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
+                .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
+                .put("prefixPaddingMs", 250)
+                .put("silenceDurationMs", 700)
+        )
+
         val setup = JSONObject()
             .put("model", "models/${model.removePrefix("models/")}")
             .put("generationConfig", genConfig)
+            .put("realtimeInputConfig", realtimeInputConfig)
             .put(
                 "systemInstruction",
                 JSONObject().put(

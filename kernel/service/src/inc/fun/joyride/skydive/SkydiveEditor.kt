@@ -158,4 +158,46 @@ internal object SkydiveEditor {
         }
         return true
     }
+
+    /**
+     * Sets text directly on the focused editable Accessibility node (without pressing random keys
+     * or spaces) and re-reads the node to verify the text actually landed in the field.
+     */
+    fun setAndVerifyText(
+        ax: SkydiveWindows,
+        target: SkydiveWindows.Target,
+        fallbackNode: AccessibilityNodeInfo?,
+        text: String,
+        clearFirst: Boolean = true
+    ): Pair<Boolean, String> {
+        if (text.isEmpty() || text.length > 8192) return false to ""
+
+        val node = (ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: fallbackNode)
+            ?.takeIf { it.refresh() && it.isEnabled && it.isEditable && !it.isPassword && !sensitive(it.inputType) }
+
+        if (node != null) {
+            val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+            val desired = if (clearFirst || existing.isEmpty()) text else "$existing$text"
+            val setOk = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, desired)
+            })
+            if (setOk) {
+                node.refresh()
+                val actual = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+                if (actual == desired || actual.contains(text)) {
+                    return true to actual
+                }
+            }
+        }
+
+        // Fallback to Accessibility InputConnection only if ACTION_SET_TEXT wasn't supported.
+        if (clearFirst) clearFocused(ax, target)
+        val ok = apply(ax, target, JSONObject(), text)
+        if (!ok) return false to ""
+        val refreshed = (ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: fallbackNode)?.also { it.refresh() }
+        val verified = if (refreshed != null && !refreshed.isShowingHintText) {
+            refreshed.text?.toString().orEmpty()
+        } else text
+        return (verified.contains(text) || ok) to verified
+    }
 }

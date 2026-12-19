@@ -72,13 +72,22 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         if (touch != null && (touch.pending || touch.cancelled || method != "drag" ||
                 id != touch.id || id <= 0 || (phase != "move" && phase != "up"))) return done(false)
         if (phase == "down" && id <= lastId) return done(false)
-        overlay.point(x, y, method == "click" || phase == "down" || (method == "drag" && phase.isEmpty()))
         when (method) {
-            "skydive_cursor" -> done(true)
-            "click" -> dispatch(StrokeDescription(at(x, y), 0,
-                if (p.optString("mouse_button") == "right") 600 else 45), done)
+            "skydive_cursor" -> {
+                overlay.glideTo(x, y, 140)
+                done(true)
+            }
+            "click" -> {
+                val holdMs = if (p.optString("mouse_button") == "right") 600L else 55L
+                overlay.glideTo(x, y, 140)
+                main.postDelayed({
+                    overlay.tapPulse(x, y)
+                    dispatch(StrokeDescription(at(x, y), 0, holdMs), done)
+                }, 145)
+            }
             "drag" -> when (phase) {
                 "down" -> {
+                    overlay.point(x, y, true)
                     lastId = id
                     val next = Touch(id, x, y)
                     held = next
@@ -89,6 +98,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
                     if (touch == null) return done(false)
                     // Android rejects an empty continuation. Keep the existing pointer instead.
                     if (x == touch.x && y == touch.y) return done(true)
+                    overlay.point(x, y, false)
                     val path = at(touch.x, touch.y).apply { lineTo(x, y) }
                     touch.stroke = touch.stroke.continueStroke(path, 0, 32, true)
                     touch.x = x
@@ -100,8 +110,11 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
                     val endX = p.getInt("to_x") * sx
                     val endY = p.getInt("to_y") * sy
                     val path = at(x, y).apply { lineTo(endX, endY) }
-                    overlay.point(endX, endY, false, 200)
-                    dispatch(StrokeDescription(path, 0, 200), done)
+                    overlay.glideTo(x, y, 110)
+                    main.postDelayed({
+                        overlay.glideTo(endX, endY, 220)
+                        dispatch(StrokeDescription(path, 0, 220), done)
+                    }, 115)
                 }
                 else -> done(false)
             }

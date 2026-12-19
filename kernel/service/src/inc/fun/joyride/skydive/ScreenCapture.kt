@@ -153,7 +153,7 @@ internal class ScreenCapture(
 
         val sig = frameSignature(jpeg)
         val elapsed = now - lastPassiveSentMs
-        if (elapsed >= 900L && (sig != lastPassiveSignature || elapsed >= 3500L)) {
+        if (elapsed >= 2500L && sig != lastPassiveSignature) {
             lastPassiveSentMs = now
             lastPassiveSignature = sig
             onPassiveFrame(jpeg)
