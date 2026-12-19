@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.Intent
+import android.graphics.Rect
 import android.os.PowerManager
 import android.text.InputType
 import android.view.View
@@ -12,6 +13,8 @@ import android.view.accessibility.*
 import android.view.inputmethod.EditorInfo
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.StartWidget
+import org.json.JSONArray
+import org.json.JSONObject
 
 class SkydiveWindows : AccessibilityService() {
     companion object {
@@ -107,6 +110,51 @@ class SkydiveWindows : AccessibilityService() {
         if (field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))) return null
         return Target(focused.id, pkg, all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.id,
             field?.takeIf { it.isEditable }, input)
+    }
+
+    /**
+     * Compact, privacy-safe summary of the current allowed window with normalized [0..1000] centers.
+     * Skips password/sensitive nodes and respects [navigationAllowed].
+     */
+    fun screenSummary(screen: Rect): JSONObject {
+        val current = target() ?: return JSONObject()
+            .put("current_app", "restricted_or_locked")
+            .put("focused_editable", false)
+        val out = JSONObject()
+            .put("current_app", current.app)
+            .put("focused_editable", current.editor != null || current.input != null)
+        val focused = windows.firstOrNull { it.id == current.id } ?: return out
+        val root = focused.root ?: return out
+        val sw = screen.width().coerceAtLeast(1)
+        val sh = screen.height().coerceAtLeast(1)
+        val hints = JSONArray()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        val bounds = Rect()
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 90 && hints.length() < 24) {
+            val node = queue.removeFirst()
+            visited++
+            if (node.isPassword || SkydiveEditor.sensitive(node.inputType)) continue
+            if (node.isVisibleToUser && (node.isClickable || node.isEditable || !node.text.isNullOrBlank() || !node.contentDescription.isNullOrBlank())) {
+                val raw = (node.text ?: node.contentDescription ?: node.hintText)?.toString()?.trim().orEmpty()
+                val label = raw.replace(Regex("\\s+"), " ").take(48)
+                if (label.isNotEmpty() && (node.isClickable || node.isEditable || hints.length() < 12)) {
+                    node.getBoundsInScreen(bounds)
+                    if (bounds.width() > 4 && bounds.height() > 4 && Rect.intersects(bounds, screen)) {
+                        val cx = ((bounds.centerX().toFloat() / sw) * 1000f).toInt().coerceIn(0, 1000)
+                        val cy = ((bounds.centerY().toFloat() / sh) * 1000f).toInt().coerceIn(0, 1000)
+                        val tag = if (node.isEditable) " (input)" else ""
+                        hints.put("$label [$cx,$cy]$tag")
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let(queue::addLast)
+            }
+        }
+        if (hints.length() > 0) out.put("ui_hints", hints)
+        return out
     }
 }
 

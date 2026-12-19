@@ -125,4 +125,36 @@ internal object SkydiveEditor {
             connection.sendKeyEvent(KeyEvent(now, now, action, code, 0, meta))
         return true
     }
+
+    fun clearFocused(ax: SkydiveWindows, target: SkydiveWindows.Target): Boolean {
+        if (target.input != null) {
+            val ime = ax.inputMethod ?: return false
+            val conn = ime.currentInputConnection ?: return false
+            conn.performContextMenuAction(android.R.id.selectAll)
+            conn.commitText("", 1, null)
+            return true
+        }
+        val node = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        if (!node.refresh() || node.windowId != target.id || !node.isEnabled || !node.isFocused ||
+            !node.isEditable || node.isPassword || sensitive(node.inputType)) return false
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+        })
+    }
+
+    fun submitFocused(ax: SkydiveWindows, target: SkydiveWindows.Target): Boolean {
+        val ime = ax.inputMethod ?: return false
+        val info = ime.currentInputEditorInfo ?: return false
+        val conn = ime.currentInputConnection ?: return false
+        if (sensitive(info.inputType)) return false
+        val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
+        if (action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS) {
+            return conn.performEditorAction(action)
+        }
+        val now = android.os.SystemClock.uptimeMillis()
+        for (ev in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            conn.sendKeyEvent(KeyEvent(now, now, ev, KeyEvent.KEYCODE_ENTER, 0, 0))
+        }
+        return true
+    }
 }

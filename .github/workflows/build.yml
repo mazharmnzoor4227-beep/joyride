@@ -1,0 +1,100 @@
+name: Build Signed Test APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 37 & Build Tools 36.0.0
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;36.0.0"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests & release lint
+        run: ./gradlew testDebugUnitTest lintRelease --no-daemon
+
+      - name: Prepare release signing keystore
+        env:
+          RELEASE_STORE_BASE64: ${{ secrets.RELEASE_STORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/release-test.p12"
+          if [ -n "$RELEASE_STORE_BASE64" ]; then
+            echo "$RELEASE_STORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            echo "RELEASE_STORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "RELEASE_STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=${SECRET_KEY_ALIAS:-skydroid}" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=${SECRET_KEY_PASS:-$SECRET_STORE_PASS}" >> "$GITHUB_ENV"
+          else
+            TEST_PASS="joyride-gemini-test-keystore"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -alias skydroid \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$TEST_PASS" -keypass "$TEST_PASS" \
+              -dname "CN=Joyride Gemini Test Build, O=Community Fork, C=US"
+            echo "RELEASE_STORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "RELEASE_STORE_PASSWORD=$TEST_PASS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=skydroid" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=$TEST_PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build signed release APK
+        run: ./gradlew assembleRelease compileDebugAndroidTestKotlin --no-daemon
+
+      - name: Verify APK alignment & signature
+        run: |
+          TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          APK="app/build/outputs/apk/release/app-release.apk"
+          "$TOOLS/zipalign" -c -P 16 4 "$APK"
+          "$TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          mkdir -p dist
+          cp "$APK" dist/joyride-gemini-test-signed.apk
+          sha256sum dist/joyride-gemini-test-signed.apk > dist/joyride-gemini-test-signed.apk.sha256
+          cat dist/joyride-gemini-test-signed.apk.sha256
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: joyride-gemini-test-signed-apk
+          path: dist/
+
+      - name: Publish test build release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="gemini-test-latest"
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          git tag -f "$TAG"
+          git push origin -f "refs/tags/$TAG"
+          gh release create "$TAG" \
+            dist/joyride-gemini-test-signed.apk \
+            dist/joyride-gemini-test-signed.apk.sha256 \
+            --prerelease \
+            --title "Joyride Gemini Test Build (${GITHUB_SHA::7})" \
+            --notes "Signed test build from commit ${GITHUB_SHA}. Powered by Google Gemini Live API (BYOK)."
