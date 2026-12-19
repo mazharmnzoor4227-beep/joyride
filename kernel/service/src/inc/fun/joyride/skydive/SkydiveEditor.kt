@@ -149,7 +149,8 @@ internal object SkydiveEditor {
         if (sensitive(info.inputType)) return false
         val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
         if (action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS) {
-            return conn.performEditorAction(action)
+            conn.performEditorAction(action)
+            return true
         }
         val now = android.os.SystemClock.uptimeMillis()
         for (ev in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
