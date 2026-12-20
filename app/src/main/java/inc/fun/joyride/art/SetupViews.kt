@@ -417,6 +417,7 @@ internal class HomeView(
             marginStart = context.dp(2)
         })
     }
+    private val title = context.label(context.getString(R.string.app_name), size = 18, color = ink, weight = 600)
     private val menu = ImageButton(context).apply {
         setImageResource(R.drawable.more)
         setBackgroundResource(R.drawable.more_background)
@@ -457,11 +458,14 @@ internal class HomeView(
     init {
         val size = context.dp(204)
         addView(modeSwitch, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-            topMargin = context.dp(12)
+            topMargin = context.dp(14)
             marginStart = context.dp(16)
         })
+        addView(title, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = context.dp(64)
+        })
         addView(menu, LayoutParams(context.dp(48), context.dp(48), Gravity.TOP or Gravity.END).apply {
-            topMargin = context.dp(10)
+            topMargin = context.dp(12)
             marginEnd = context.dp(14)
         })
         control.addView(art, MATCH_PARENT, MATCH_PARENT)

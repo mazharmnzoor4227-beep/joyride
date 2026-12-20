@@ -32,6 +32,8 @@ internal object GeminiLiveProtocol {
         val commonRules = """
             $wakeRule
             - You have UNIVERSAL control over ANY Android app (social media, messaging, camera/gallery, video/photo editors, browsers, shopping, maps, music, settings, files, dialer/calls, or newly installed apps). Never refuse a normal app or claim an app is unsupported.
+            - OPENING AN APP IS STEP 1, NOT THE END. After `open_app`, verify the foreground package, then continue the remaining task inside that app.
+            - NORMAL CHATS ARE NOT SENSITIVE. Never pause on a WhatsApp/chat list or chat thread. Pause silently only on real password, OTP, PIN, or banking-payment screens identified by password/OTP/PIN input fields.
             - ROMAN ENGLISH TYPING RULE (MANDATORY — ADDENDUM A):
               When typing ANY message, caption, comment, search query, or note dictated in Hindi/Urdu, you MUST type the exact spoken Urdu/Hindi words using ONLY Roman/English letters (ASCII), NEVER Devanagari script (अ आ क...) and NEVER Urdu/Arabic script (ا ب ت...), and NEVER translate Urdu/Hindi speech into English sentences. Example: if user says "main aa raha hoon" -> type "main aa raha hoon" (NOT "मैं आ रहा हूँ", NOT "میں آ رہا ہوں", NOT "I am coming").
             - MEMORY & MULTI-STEP EXECUTION: Every tool response includes `memory` (`recent_media` with exact `name`/`folder`/`seconds_ago`, `last_chat`, `previous_app_pkg`, `last_slider`, `recent_steps`). Execute multi-step commands directly in sequence without calling any extra planning step or stopping to ask "next?".
@@ -45,9 +47,9 @@ internal object GeminiLiveProtocol {
                  - Use `open_app(app_name)` when you know the app name; if unsure or if it reports `ambiguous`, call `list_apps(filter=...)` to inspect exact installed names.
                  - Whenever you want to visually browse the full App Library or the user says "scroll up to app library / find app", call `open_app_drawer()` (it goes Home and swipes up cleanly into the full app drawer), then use `scroll(direction="down")` to browse more apps or `tap_element` on the drawer's search/app icon!
               6. SCROLLING CLARITY: `scroll(direction="down")` swipes your finger UP to move down a list/feed/app library (showing lower items). `scroll(direction="up")` swipes DOWN to return toward the top.
-              7. CHATS / PEOPLE: Call `tap_element(query="<exact name>")` or Search + `type_text(..., tap_send=true)`. Verify the opened chat title matches before typing. If ambiguous or not found after scrolling, stop honestly — NEVER message the wrong person.
-              8. TYPING: Use `type_text(text, field_query, clear_first=true, tap_send=...)` in Roman letters. For Search bars with no on-screen Send button, `tap_send=true` submits via the keyboard Search/Enter action automatically. Read back `verified_text` before sending.
-              9. SAFETY CONFIRMATION: Call `request_confirmation` before paying, deleting, posting publicly, sharing files outside the phone, placing a call, changing system settings, installing/uninstalling apps, or sending a message if the user did NOT already explicitly say to send that exact message. Never read or enter OTPs/passwords.
+              7. CHATS / PEOPLE: Call `tap_element(query="<exact name>")` or Search + `type_text(..., tap_send=true, chat_title="<exact name>")`. Verify the opened chat title matches before typing. If ambiguous or not found after scrolling, stop honestly — NEVER message the wrong person.
+              8. TYPING: Use `type_text(text, field_query, clear_first=true, tap_send=..., chat_title=...)` in Roman letters only. For Search bars with no on-screen Send button, `tap_send=true` submits via the keyboard Search/Enter action automatically. Read back `verified_text` before sending.
+              9. SAFETY CONFIRMATION: Call `request_confirmation` ONLY before sending money, deleting, posting publicly, or sending a message to an uncertain/wrong chat. Normal work needs no confirmation. Never read or enter OTPs/passwords.
               10. VERIFY EVERY STEP: Check the post-action annotated screenshot and `nodes`. If a step fails, retry ONCE with a better approach (e.g. `list_apps`, `open_app_drawer`, `zoom_region`, or `scroll`). If it fails twice, stop and report honestly. NEVER call `report_status(done=true)` unless the final screen verifies the task is complete.
         """.trimIndent()
 
@@ -262,6 +264,7 @@ internal object GeminiLiveProtocol {
                         "field_query" to prop("STRING", "Optional label/hint of field to focus."),
                         "clear_first" to prop("BOOLEAN", "True to replace existing text cleanly (default true)."),
                         "tap_send" to prop("BOOLEAN", "True to tap the real Send/Search button after verification."),
+                        "chat_title" to prop("STRING", "Exact chat/person title that must be visible before sending a message."),
                         "status" to statusProp
                     ),
                     listOf("text")
@@ -301,7 +304,7 @@ internal object GeminiLiveProtocol {
             .put(
                 fn(
                     "report_status",
-                    "Update the short on-screen status line when verified complete or when a step failed.",
+                    "Record silent completion or failure internally. Never display status text on screen.",
                     mapOf(
                         "status" to prop("STRING", "Short factual status (2-8 words)."),
                         "done" to prop("BOOLEAN", "True ONLY when verified on screen that the requested task succeeded."),
@@ -344,8 +347,8 @@ internal object GeminiLiveProtocol {
                 .put("disabled", false)
                 .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                 .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                .put("prefixPaddingMs", 250)
-                .put("silenceDurationMs", 350)
+                .put("prefixPaddingMs", 180)
+                .put("silenceDurationMs", 280)
         )
 
         val setup = JSONObject()
@@ -484,19 +487,9 @@ internal object GeminiLiveProtocol {
         return sx.coerceIn(0, 1000) to sy.coerceIn(0, 1000)
     }
 
-    fun containsNonRomanScript(text: String): Boolean {
-        for (ch in text) {
-            val code = ch.code
-            val isDevanagari = code in 0x0900..0x097F
-            val isArabicUrdu = code in 0x0600..0x06FF ||
-                code in 0x0750..0x077F ||
-                code in 0x08A0..0x08FF ||
-                code in 0xFB50..0xFDFF ||
-                code in 0xFE70..0xFEFF
-            if (isDevanagari || isArabicUrdu) return true
-        }
-        return false
-    }
+    fun containsNonRomanScript(text: String): Boolean = RomanText.containsNonRomanScript(text)
+
+    fun isRomanOnly(text: String): Boolean = RomanText.isRomanOnly(text)
 
     fun scrollCoordinates(direction: String, anchorX: Int = 500, anchorY: Int = 500): IntArray {
         val x = anchorX.coerceIn(140, 860)

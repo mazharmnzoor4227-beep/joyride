@@ -97,8 +97,8 @@ class ProtocolTest {
         val vad = talk.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
         assertEquals("START_SENSITIVITY_HIGH", vad.getString("startOfSpeechSensitivity"))
         assertEquals("END_SENSITIVITY_HIGH", vad.getString("endOfSpeechSensitivity"))
-        assertEquals(250, vad.getInt("prefixPaddingMs"))
-        assertEquals(350, vad.getInt("silenceDurationMs"))
+        assertEquals(180, vad.getInt("prefixPaddingMs"))
+        assertEquals(280, vad.getInt("silenceDurationMs"))
 
         val pressKeyDecl = (0 until declarations.length())
             .map { declarations.getJSONObject(it) }

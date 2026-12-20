@@ -21,12 +21,9 @@ object CrashLogStore {
     fun install(context: Context) {
         if (installed) return
         installed = true
-        val appContext = context.applicationContext
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            runCatching { record(appContext, thread.name, throwable) }
-            previous?.uncaughtException(thread, throwable)
-        }
+        // Handler ownership lives in CrashGuard so a logged failure can recover
+        // instead of always showing the system "has stopped" dialog.
+        context.applicationContext
     }
 
     internal fun scrub(raw: String): String =

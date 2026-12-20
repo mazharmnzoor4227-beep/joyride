@@ -8,7 +8,7 @@ Requires an ARM64 phone running **Android 13 or later**.
 
 Switch directly from the top toggle on the Home screen or in **Settings**:
 
-- **Fast Mode (default):** Completely silent execution. No voice replies, no questions, short on-screen status line only.
+- **Fast Mode (default):** Completely silent execution. No voice replies, no questions, and no on-screen status text. Only the arrow moves.
 - **Talk Mode:** Natural Hindi / Urdu voice conversation while Sky executes commands on your phone.
 
 ## Features

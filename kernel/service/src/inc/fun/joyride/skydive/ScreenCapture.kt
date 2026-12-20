@@ -48,6 +48,7 @@ internal class ScreenCapture(
 
     private val latestOverviewJpeg = AtomicReference<ByteArray?>(null)
     private val latestHiResCopy = AtomicReference<Bitmap?>(null)
+    private val bitmapLock = Any()
     @Volatile private var latestSnapshot: SkydiveWindows.ScreenSnapshot? = null
     @Volatile private var latestFrameMs = 0L
     @Volatile private var lastPassiveSentMs = 0L
@@ -90,9 +91,11 @@ internal class ScreenCapture(
             if (closed.get() || (nextW == width && nextH == height)) return@post
             width = nextW
             height = nextH
-            reusableBitmap?.recycle()
-            reusableBitmap = null
-            latestHiResCopy.getAndSet(null)?.recycle()
+            synchronized(bitmapLock) {
+                reusableBitmap?.recycle()
+                reusableBitmap = null
+                latestHiResCopy.getAndSet(null)?.recycle()
+            }
             val oldReader = reader
             val newReader = createImageReader(nextW, nextH)
             reader = newReader
@@ -113,6 +116,19 @@ internal class ScreenCapture(
         snapshot: SkydiveWindows.ScreenSnapshot? = null
     ): ByteArray? {
         if (closed.get()) return null
+        return try {
+            grabFrameUnsafe(afterMs, waitMs, snapshot)
+        } catch (t: Throwable) {
+            Log.w("OpenSky", "grabFrame recovered: ${t.javaClass.simpleName}")
+            latestOverviewJpeg.get()
+        }
+    }
+
+    private fun grabFrameUnsafe(
+        afterMs: Long,
+        waitMs: Long,
+        snapshot: SkydiveWindows.ScreenSnapshot?
+    ): ByteArray? {
         if (snapshot != null) latestSnapshot = snapshot
         if (afterMs > 0L && latestFrameMs < afterMs) {
             val latch = CountDownLatch(1)
@@ -123,9 +139,11 @@ internal class ScreenCapture(
             if (pendingLatch === latch) pendingLatch = null
         }
         val activeSnap = snapshot ?: latestSnapshot
-        val hiRes = latestHiResCopy.get()
-        if (hiRes != null && !hiRes.isRecycled && activeSnap != null) {
-            compressOverview(hiRes, activeSnap)?.let { return it }
+        synchronized(bitmapLock) {
+            val hiRes = latestHiResCopy.get()
+            if (hiRes != null && !hiRes.isRecycled && activeSnap != null) {
+                compressOverview(hiRes, activeSnap)?.let { return it }
+            }
         }
         return latestOverviewJpeg.get()
     }
@@ -136,8 +154,11 @@ internal class ScreenCapture(
      */
     fun grabZoomCrop(nx1: Int, ny1: Int, nx2: Int, ny2: Int): ByteArray? {
         if (closed.get()) return null
-        val src = latestHiResCopy.get() ?: return null
-        if (src.isRecycled) return null
+        val src = synchronized(bitmapLock) {
+            val current = latestHiResCopy.get() ?: return null
+            if (current.isRecycled) return null
+            runCatching { current.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        } ?: return null
         val w = src.width
         val h = src.height
         val x1 = ((nx1.coerceIn(0, 990) / 1000f) * w).toInt().coerceIn(0, w - 2)
@@ -164,8 +185,12 @@ internal class ScreenCapture(
             val out = ByteArrayOutputStream(32768)
             targetBmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
             targetBmp.recycle()
+            src.recycle()
             out.toByteArray()
-        }.getOrNull()
+        }.getOrElse {
+            runCatching { src.recycle() }
+            null
+        }
     }
 
     private fun createPipeline(w: Int, h: Int) {
@@ -191,6 +216,8 @@ internal class ScreenCapture(
                 val image = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
                 try {
                     processImage(image)
+                } catch (t: Throwable) {
+                    Log.w("OpenSky", "Screen frame dropped: ${t.javaClass.simpleName}")
                 } finally {
                     image.close()
                 }
@@ -200,10 +227,13 @@ internal class ScreenCapture(
 
     private fun processImage(image: Image) {
         val hiRes = extractBitmap(image) ?: return
-        val copy = hiRes.copy(Bitmap.Config.ARGB_8888, false)
-        latestHiResCopy.getAndSet(copy)?.recycle()
+        val copy = synchronized(bitmapLock) {
+            val next = runCatching { hiRes.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return
+            latestHiResCopy.getAndSet(next)?.recycle()
+            next
+        }
 
-        val jpeg = compressOverview(hiRes) ?: return
+        val jpeg = synchronized(bitmapLock) { compressOverview(copy) } ?: return
         val now = SystemClock.uptimeMillis()
         latestOverviewJpeg.set(jpeg)
         latestFrameMs = now
@@ -266,7 +296,7 @@ internal class ScreenCapture(
         }
 
         if (snapshot != null) {
-            ScreenAnnotator.annotateOverview(scaled, snapshot)
+            runCatching { ScreenAnnotator.annotateOverview(scaled, snapshot) }
         }
         val out = ByteArrayOutputStream(49152)
         val ok = scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
@@ -298,9 +328,11 @@ internal class ScreenCapture(
                 projection?.stop()
             }
             projection = null
-            reusableBitmap?.recycle()
-            reusableBitmap = null
-            latestHiResCopy.getAndSet(null)?.recycle()
+            synchronized(bitmapLock) {
+                reusableBitmap?.recycle()
+                reusableBitmap = null
+                latestHiResCopy.getAndSet(null)?.recycle()
+            }
             reusableRowBuffer = null
             thread.quitSafely()
         }

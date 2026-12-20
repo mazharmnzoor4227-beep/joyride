@@ -168,6 +168,14 @@ internal class GeminiLiveSession(
 
     private fun handleMessage(ws: WebSocket, text: String) {
         if (closed.get() || ws !== webSocket) return
+        try {
+            handleMessageUnsafe(ws, text)
+        } catch (t: Throwable) {
+            Log.w("OpenSky", "Gemini message recovered: ${t.javaClass.simpleName}")
+        }
+    }
+
+    private fun handleMessageUnsafe(ws: WebSocket, text: String) {
         val events = GeminiLiveProtocol.parseServerMessage(text)
         for (event in events) {
             when (event) {
@@ -205,10 +213,9 @@ internal class GeminiLiveSession(
                     }
                 }
                 is ServerEvent.ToolCalls -> {
-                    val isDebug = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-                    if (isDebug && lastSpeechEndMs > 0L) {
+                    if (lastSpeechEndMs > 0L) {
                         val delta = SystemClock.uptimeMillis() - lastSpeechEndMs
-                        Log.d("OpenSky", "Latency speechEnd->firstToolCall=${delta}ms")
+                        Log.i("OpenSky", "Latency speechEnd->firstToolCall=${delta}ms")
                         lastSpeechEndMs = 0L
                     }
                     handleToolCalls(event.calls)
@@ -282,9 +289,10 @@ internal class GeminiLiveSession(
 
                     val mutating = call.name != "get_screen" && call.name != "list_apps"
                     val freshFrame = screen.grabFrame(
-                        afterMs = if (mutating) actionStartedAtMs + 60L else 0L,
-                        waitMs = if (mutating) 110L else 0L
+                        afterMs = if (mutating) actionStartedAtMs + 40L else 0L,
+                        waitMs = if (mutating) 70L else 0L
                     )
+                    SkyTiming.markStep(call.name, actionStartedAtMs)
                     if (freshFrame != null) {
                         sendVideoFrame(freshFrame)
                         resultJson.put("screenshot_updated", true)
@@ -292,6 +300,8 @@ internal class GeminiLiveSession(
                     val reply = GeminiLiveProtocol.buildToolResponseMessage(call.id, call.name, resultJson)
                     webSocket?.send(reply)
                 }
+            } catch (t: Throwable) {
+                Log.w("OpenSky", "Tool worker recovered: ${t.javaClass.simpleName}")
             } finally {
                 executingTools = false
             }
@@ -382,21 +392,26 @@ internal class GeminiLiveSession(
             val chunk = ByteArray(2560) // 80ms @ 16kHz 16-bit mono
             var wasSpeaking = false
             while (!closed.get()) {
-                val read = recorder.read(chunk, 0, chunk.size)
-                if (read > 0 && connected && !closed.get()) {
-                    val now = SystemClock.uptimeMillis()
-                    val outFrames = audioProcessor.process(chunk, read, now)
-                    val nowSpeaking = audioProcessor.isSpeaking
-                    if (wasSpeaking && !nowSpeaking) {
-                        lastSpeechEndMs = now
+                try {
+                    val read = recorder.read(chunk, 0, chunk.size)
+                    if (read > 0 && connected && !closed.get()) {
+                        val now = SystemClock.uptimeMillis()
+                        val outFrames = audioProcessor.process(chunk, read, now)
+                        val nowSpeaking = audioProcessor.isSpeaking
+                        if (wasSpeaking && !nowSpeaking) {
+                            lastSpeechEndMs = now
+                            SkyTiming.markSpeechEnd(now)
+                        }
+                        wasSpeaking = nowSpeaking
+                        for (frame in outFrames) {
+                            if (!closed.get() && connected) sendAudioChunk(frame)
+                        }
+                    } else if (read < 0) {
+                        Log.w("OpenSky", "AudioRecord read error: $read")
+                        break
                     }
-                    wasSpeaking = nowSpeaking
-                    for (frame in outFrames) {
-                        if (!closed.get() && connected) sendAudioChunk(frame)
-                    }
-                } else if (read < 0) {
-                    Log.w("OpenSky", "AudioRecord read error: $read")
-                    break
+                } catch (t: Throwable) {
+                    Log.w("OpenSky", "Mic loop recovered: ${t.javaClass.simpleName}")
                 }
             }
         }, "Sky-Mic").apply { start() }
@@ -509,6 +524,6 @@ internal class GeminiLiveSession(
     }
 
     companion object {
-        private const val MAX_RECONNECT_ATTEMPTS = 3
+        private const val MAX_RECONNECT_ATTEMPTS = 8
     }
 }

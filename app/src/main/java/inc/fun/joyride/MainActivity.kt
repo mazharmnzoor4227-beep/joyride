@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        CrashLogStore.install(applicationContext)
+        CrashGuard.install(applicationContext)
 
         container = ScrollView(this).apply {
             isFillViewport = true
