@@ -20,7 +20,10 @@ internal data class AppResolution(
  * typo tolerance, and ambiguity detection so Sky never opens the wrong app.
  */
 internal object AppResolver {
-    private val noiseWords = setOf("open", "launch", "start", "app", "application", "kholo", "chalao", "please")
+    private val noiseWords = setOf(
+        "open", "launch", "start", "app", "application", "please",
+        "kholo", "khol", "chalao", "karo", "kardo", "kar", "do", "on", "lagao", "dikhao", "jao"
+    )
 
     private val aliases: Map<String, List<String>> = mapOf(
         "gallery" to listOf("gallery", "photos", "ai gallery", "google photos", "album"),

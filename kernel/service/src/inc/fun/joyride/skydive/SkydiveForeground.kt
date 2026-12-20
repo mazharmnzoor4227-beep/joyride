@@ -62,6 +62,7 @@ class SkydiveForeground : android.app.Service() {
 
     private var lastSnapshot: SkydiveWindows.ScreenSnapshot? = null
     private var lastZoomBox: IntArray? = null
+    private var sessionChatTitle: String? = null
     private var hasInspectedScreen = false
     private var verifiedActionsCount = 0
     private var consecutiveFailures = 0
@@ -144,6 +145,7 @@ class SkydiveForeground : android.app.Service() {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
+            SkyTiming.reset()
             mediaTracker = RecentMediaTracker(applicationContext, memory) { _ -> }.also { it.start() }
 
             MainActivity.update(getString(R.string.connecting))
@@ -217,7 +219,7 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this) return
         val heard = partialSpeechBuf.toString().trim()
         if (turnHadInputSpeech && !turnHadToolAction && heard.isEmpty() && mode == AgentMode.FAST) {
-            showStatus(getString(R.string.did_not_catch))
+            MainActivity.update(getString(R.string.did_not_catch))
         }
         turnHadInputSpeech = false
         turnHadToolAction = false
@@ -231,26 +233,36 @@ class SkydiveForeground : android.app.Service() {
 
     fun observe() {
         if (active !== this) return
-        val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
-        val resized = bounds != screen
-        val next = runCatching { ax.target() }.getOrNull()
-        if (!resized && target == next) return
-        if (resized) {
-            screen.set(bounds)
-            gemini?.resize(ScreenCapture.captureSize(screen.width(), screen.height()))
-            lastZoomBox = null
-        }
-        if (next != null) {
-            controls?.targetChanged(true)
-            memory.recordAppSwitch(next.app)
-        } else if (sessionConnected) {
-            val fg = ax.foregroundPackage()
-            if (fg != null && fg != packageName) {
-                showStatus("Sensitive screen — Sky paused")
+        try {
+            val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
+            val resized = bounds != screen
+            val sensitive = runCatching { ax.isSensitiveNow() }.getOrDefault(false)
+            val next = if (sensitive) null else runCatching { ax.target() }.getOrNull()
+            if (!resized && target == next && !sensitive) return
+            if (resized) {
+                screen.set(bounds)
+                gemini?.resize(ScreenCapture.captureSize(screen.width(), screen.height()))
+                lastZoomBox = null
             }
+            if (sensitive) {
+                // Pause silently on real password/OTP/PIN/payment screens. No banner.
+                controls?.targetChanged(true)
+            } else if (next != null) {
+                controls?.targetChanged(true)
+                memory.recordAppSwitch(next.app)
+            } else {
+                val fg = runCatching { ax.foregroundPackage() }.getOrNull()
+                if (fg != null && fg != packageName) {
+                    // Window transition or temporary tree miss: keep working, never label as sensitive.
+                    controls?.targetChanged(true)
+                    memory.recordAppSwitch(fg)
+                }
+            }
+            target = next
+            if (resized) interruptInput()
+        } catch (t: Throwable) {
+            Log.w("OpenSky", "observe recovered: ${t.javaClass.simpleName}")
         }
-        target = next
-        if (resized) interruptInput()
     }
 
     fun interruptInput() {
@@ -264,22 +276,35 @@ class SkydiveForeground : android.app.Service() {
     }
 
     private fun inspectAndAttach(out: JSONObject, before: SkydiveWindows.ScreenSnapshot? = null): SkydiveWindows.ScreenSnapshot {
-        mediaTracker?.refreshLatest(notifyIfNew = true)
-        val snap = ax.inspectScreen(screen)
-        lastSnapshot = snap
-        hasInspectedScreen = true
-        gemini?.updateScreenSnapshot(snap)
-        if (snap.app != "restricted_or_locked") memory.recordAppSwitch(snap.app)
-        if (before != null) {
-            val changed = snap.app != before.app || snap.treeHash != before.treeHash
-            out.put("screen_changed", changed)
-            if (changed) lastZoomBox = null
+        return try {
+            mediaTracker?.refreshLatest(notifyIfNew = true)
+            val snap = ax.inspectScreen(screen)
+            lastSnapshot = snap
+            hasInspectedScreen = true
+            gemini?.updateScreenSnapshot(snap)
+            if (snap.app != "restricted_or_locked" && snap.app != "sensitive") memory.recordAppSwitch(snap.app)
+            if (before != null) {
+                val changed = snap.app != before.app || snap.treeHash != before.treeHash
+                out.put("screen_changed", changed)
+                if (changed) lastZoomBox = null
+            }
+            val tree = snap.toJson()
+            for (k in tree.keys()) out.put(k, tree.get(k))
+            val memJson = memory.toContextJson()
+            if (memJson.length() > 0) out.put("memory", memJson)
+            val timing = SkyTiming.snapshot()
+            out.put("speech_to_first_action_ms", timing["speech_to_first_action_ms"] ?: -1L)
+            snap
+        } catch (t: Throwable) {
+            Log.w("OpenSky", "inspect recovered: ${t.javaClass.simpleName}")
+            lastSnapshot ?: SkydiveWindows.ScreenSnapshot(
+                app = runCatching { ax.foregroundPackage() }.getOrNull() ?: "unknown",
+                focusedEditable = false,
+                focusedText = "",
+                nodes = emptyList(),
+                treeHash = 0L
+            )
         }
-        val tree = snap.toJson()
-        for (k in tree.keys()) out.put(k, tree.get(k))
-        val memJson = memory.toContextJson()
-        if (memJson.length() > 0) out.put("memory", memJson)
-        return snap
     }
 
     private fun executeTool(call: ToolCallRequest, reply: (JSONObject, Long) -> Unit) {
@@ -289,7 +314,18 @@ class SkydiveForeground : android.app.Service() {
         }
 
         turnHadToolAction = true
+        SkyTiming.markFirstAction(call.name)
+        val stepStarted = SystemClock.uptimeMillis()
         observe()
+        if (runCatching { ax.isSensitiveNow() }.getOrDefault(false) &&
+            call.name !in setOf("get_screen", "press_key", "report_status", "list_apps")
+        ) {
+            reply(
+                JSONObject().put("ok", false).put("error", "Paused on a password, OTP, PIN, or payment screen."),
+                0L
+            )
+            return
+        }
 
         fun respond(
             ok: Boolean,
@@ -318,11 +354,16 @@ class SkydiveForeground : android.app.Service() {
                 reply(out, 0L)
             } else {
                 main.postDelayed({
-                    if (active !== this) {
-                        reply(JSONObject().put("ok", false).put("error", "Session ended"), 0L)
-                    } else {
-                        inspectAndAttach(out, before)
-                        reply(out, 0L)
+                    try {
+                        if (active !== this) {
+                            reply(JSONObject().put("ok", false).put("error", "Session ended"), 0L)
+                        } else {
+                            inspectAndAttach(out, before)
+                            reply(out, 0L)
+                        }
+                    } catch (t: Throwable) {
+                        Log.w("OpenSky", "post-action inspect recovered: ${t.javaClass.simpleName}")
+                        reply(out.put("ok", ok), 0L)
                     }
                 }, settleMs)
             }
@@ -330,7 +371,12 @@ class SkydiveForeground : android.app.Service() {
 
         val sw = screen.width().coerceAtLeast(2)
         val sh = screen.height().coerceAtLeast(2)
-        val beforeSnap = ax.inspectScreen(screen)
+        val beforeSnap = try {
+            ax.inspectScreen(screen)
+        } catch (t: Throwable) {
+            Log.w("OpenSky", "pre-action inspect recovered: ${t.javaClass.simpleName}")
+            lastSnapshot ?: SkydiveWindows.ScreenSnapshot("unknown", false, "", emptyList(), 0L)
+        }
         lastSnapshot = beforeSnap
 
         try {
@@ -404,15 +450,33 @@ class SkydiveForeground : android.app.Service() {
                     val resolution = AppResolver.resolve(query, installed)
                     val match = resolution.match
                     if (match == null || resolution.score < 480) {
-                        val suggestions = JSONArray()
-                        resolution.candidates.take(5).forEach { suggestions.put("${it.label} (${it.packageName})") }
-                        respond(
-                            false,
-                            "App '$query' not matched reliably. Use `list_apps` or `open_app_drawer` to find the exact app.",
-                            settleMs = 60L,
-                            before = beforeSnap
-                        ) {
-                            if (suggestions.length() > 0) put("candidates", suggestions)
+                        findAppInDrawer(query, installed, beforeSnap, sw, sh) { found ->
+                            if (found != null && launchPackage(found.packageName)) {
+                                verifyAppInForeground(found.label, found.packageName, 1, SystemClock.uptimeMillis()) { ok, currentApp ->
+                                    if (ok) {
+                                        memory.recordAppSwitch(found.packageName, found.label)
+                                        memory.recordStep("Opened ${found.label}")
+                                        respond(true, "Opened ${found.label} from App Library", settleMs = 90L, before = beforeSnap) {
+                                            put("verified_foreground", true)
+                                            put("launched_app", found.label)
+                                            put("launched_package", found.packageName)
+                                        }
+                                    } else {
+                                        respond(false, "${found.label} did not open (foreground is $currentApp)", settleMs = 60L, before = beforeSnap)
+                                    }
+                                }
+                            } else {
+                                val suggestions = JSONArray()
+                                resolution.candidates.take(5).forEach { suggestions.put("${it.label} (${it.packageName})") }
+                                respond(
+                                    false,
+                                    "App '$query' was not found in the installed list or App Library.",
+                                    settleMs = 60L,
+                                    before = beforeSnap
+                                ) {
+                                    if (suggestions.length() > 0) put("candidates", suggestions)
+                                }
+                            }
                         }
                         return
                     }
@@ -442,7 +506,8 @@ class SkydiveForeground : android.app.Service() {
                         if (ok) {
                             memory.recordAppSwitch(pkg, label)
                             memory.recordStep("Opened $label")
-                            respond(true, "Opened $label", settleMs = 130L, before = beforeSnap) {
+                            SkyTiming.markStep("open_app", stepStarted)
+                            respond(true, "Opened $label. Continue the task inside this app.", settleMs = 90L, before = beforeSnap) {
                                 put("verified_foreground", true)
                                 put("launched_app", label)
                                 put("launched_package", pkg)
@@ -513,7 +578,9 @@ class SkydiveForeground : android.app.Service() {
                         val label = matched.primaryLabel.ifEmpty { matched.resId }
                         if (tapped && label.isNotEmpty()) {
                             memory.recordStep("Tapped '$label'")
-                            if (beforeSnap.app.contains("whatsapp", ignoreCase = true) && matched.text.isNotEmpty()) {
+                            val labels = beforeSnap.nodes.flatMap { listOf(it.text, it.desc) }
+                            if (ChatGuard.looksLikeMessenger(beforeSnap.app, labels) && matched.text.isNotEmpty()) {
+                                sessionChatTitle = matched.text
                                 memory.recordChat(beforeSnap.app, matched.text)
                             }
                         }
@@ -610,10 +677,10 @@ class SkydiveForeground : android.app.Service() {
                             if (scrollNode != null) {
                                 val act = if (dir == "down") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                                 else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                                scrolled = scrollNode.performAction(act)
+                                scrolled = runCatching { scrollNode.performAction(act) }.getOrDefault(false)
                             }
                         }
-                        respond(scrolled, if (scrolled) "Scrolled $dir" else "Scroll cancelled", settleMs = 240L, before = beforeSnap)
+                            respond(scrolled, if (scrolled) "Scrolled $dir" else "Scroll cancelled", settleMs = 140L, before = beforeSnap)
                     }
                 }
 
@@ -637,7 +704,7 @@ class SkydiveForeground : android.app.Service() {
                         respond(false, "Text cannot be empty", settleMs = 40L, before = beforeSnap)
                         return
                     }
-                    if (GeminiLiveProtocol.containsNonRomanScript(text)) {
+                    if (!GeminiLiveProtocol.isRomanOnly(text)) {
                         respond(
                             false,
                             "Non-Roman script rejected! Rewrite the exact spoken Hindi/Urdu words using ONLY Roman English letters (ASCII), e.g. 'main aa raha hoon'. Never use Devanagari or Urdu script.",
@@ -649,6 +716,24 @@ class SkydiveForeground : android.app.Service() {
                     val fieldQuery = call.args.optString("field_query").trim()
                     val clearFirst = call.args.optBoolean("clear_first", true)
                     val tapSend = call.args.optBoolean("tap_send", false)
+                    val chatTitle = call.args.optString("chat_title").trim().ifEmpty { sessionChatTitle.orEmpty() }
+                    val screenLabels = beforeSnap.nodes.flatMap { listOf(it.text, it.desc, it.primaryLabel) }
+                    val searching = fieldQuery.contains("search", ignoreCase = true) ||
+                        beforeSnap.nodes.any { it.editable && (it.desc + it.resId + it.text).contains("search", ignoreCase = true) }
+                    if (tapSend && !searching && ChatGuard.looksLikeMessenger(beforeSnap.app, screenLabels)) {
+                        if (chatTitle.isEmpty() || !ChatGuard.titleVisible(chatTitle, screenLabels)) {
+                            respond(
+                                false,
+                                "Exact chat title is not verified on screen. Open the named chat and confirm the title before sending.",
+                                settleMs = 40L,
+                                before = beforeSnap
+                            ) {
+                                put("chat_verified", false)
+                                put("expected_chat", chatTitle)
+                            }
+                            return
+                        }
+                    }
                     controls?.dismissGreeting()
 
                     val window = target ?: ax.target()
@@ -682,7 +767,7 @@ class SkydiveForeground : android.app.Service() {
                             ) { put("text_verified", false) }
                             return
                         }
-                        if (GeminiLiveProtocol.containsNonRomanScript(verifiedText)) {
+                        if (!GeminiLiveProtocol.isRomanOnly(verifiedText)) {
                             SkydiveEditor.clearFocused(ax, activeTarget)
                             respond(
                                 false,
@@ -890,7 +975,6 @@ class SkydiveForeground : android.app.Service() {
                         )
                         return
                     }
-                    if (msg.isNotEmpty()) showStatus(msg)
                     if (done || isError) {
                         if (done && msg.isNotEmpty()) memory.recordStep("Done: $msg")
                         verifiedActionsCount = 0
@@ -901,8 +985,70 @@ class SkydiveForeground : android.app.Service() {
 
                 else -> respond(false, "Unknown tool ${call.name}", settleMs = 40L, before = beforeSnap)
             }
-        } catch (e: Exception) {
-            respond(false, "Action failed: ${e.message ?: e.javaClass.simpleName}", settleMs = 80L, before = beforeSnap)
+        } catch (e: Throwable) {
+            Log.w("OpenSky", "Tool ${call.name} recovered: ${e.javaClass.simpleName}")
+            respond(false, "Action failed: ${e.javaClass.simpleName}", settleMs = 80L, before = beforeSnap)
+        }
+    }
+
+    private fun findAppInDrawer(
+        query: String,
+        installed: List<InstalledApp>,
+        beforeSnap: SkydiveWindows.ScreenSnapshot,
+        sw: Int,
+        sh: Int,
+        done: (InstalledApp?) -> Unit
+    ) {
+        openAppDrawerLikeHuman(beforeSnap, sw, sh) { opened, _ ->
+            if (!opened) {
+                done(null)
+                return@openAppDrawerLikeHuman
+            }
+            val target = AppResolver.resolve(query, installed).match
+            val needle = (target?.label ?: query).trim()
+            var lastHash = 0L
+            var stagnant = 0
+            fun scan(attempt: Int) {
+                if (active !== this) {
+                    done(null)
+                    return
+                }
+                val snap = runCatching { ax.inspectScreen(screen) }.getOrNull()
+                val hit = snap?.nodes?.firstOrNull { node ->
+                    node.primaryLabel.equals(needle, ignoreCase = true) ||
+                        node.text.equals(needle, ignoreCase = true) ||
+                        node.desc.equals(needle, ignoreCase = true)
+                }
+                if (hit != null) {
+                    val (px, py) = GeminiLiveProtocol.normalizedToPixels(hit.cx, hit.cy, sw, sh)
+                    val params = JSONObject().put("x", px.coerceIn(1, sw - 2)).put("y", py.coerceIn(1, sh - 2)).put("mouse_button", "left")
+                    gesture!!.apply("click", params, sw, sh) {
+                        val resolved = target ?: InstalledApp(hit.primaryLabel.ifEmpty { needle }, "")
+                        done(if (resolved.packageName.isNotEmpty()) resolved else target)
+                    }
+                    return
+                }
+                val hash = snap?.treeHash ?: 0L
+                if (hash == lastHash) stagnant++ else stagnant = 0
+                lastHash = hash
+                if (attempt >= 18 || stagnant >= 2) {
+                    done(null)
+                    return
+                }
+                val vec = GeminiLiveProtocol.scrollCoordinates("down")
+                val (p1x, p1y) = GeminiLiveProtocol.normalizedToPixels(vec[0], vec[1], sw, sh)
+                val (p2x, p2y) = GeminiLiveProtocol.normalizedToPixels(vec[2], vec[3], sw, sh)
+                val params = JSONObject()
+                    .put("from_x", p1x.coerceIn(1, sw - 2))
+                    .put("from_y", p1y.coerceIn(1, sh - 2))
+                    .put("to_x", p2x.coerceIn(1, sw - 2))
+                    .put("to_y", p2y.coerceIn(1, sh - 2))
+                    .put("duration_ms", 180)
+                gesture!!.apply("drag", params, sw, sh) {
+                    main.postDelayed({ scan(attempt + 1) }, 140L)
+                }
+            }
+            main.postDelayed({ scan(0) }, 160L)
         }
     }
 
@@ -1111,14 +1257,18 @@ class SkydiveForeground : android.app.Service() {
     }
 
     private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
-        var cur: AccessibilityNodeInfo? = node
-        var depth = 0
-        while (cur != null && depth < 4) {
-            if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            cur = cur.parent
-            depth++
+        return try {
+            var cur: AccessibilityNodeInfo? = node
+            var depth = 0
+            while (cur != null && depth < 4) {
+                if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                cur = cur.parent
+                depth++
+            }
+            false
+        } catch (_: Throwable) {
+            false
         }
-        return false
     }
 
     fun end(reason: String? = null, timedOut: Boolean = false) {

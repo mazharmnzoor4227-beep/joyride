@@ -3,6 +3,7 @@ name: Build Signed Test APK
 on:
   push:
     branches: [ main ]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -104,6 +105,7 @@ jobs:
           path: dist/
 
       - name: Publish test build release
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           GOFILE_URL: ${{ steps.gofile.outputs.url }}
@@ -113,17 +115,18 @@ jobs:
           git tag -f "$TAG"
           git push origin -f "refs/tags/$TAG"
           {
-            echo "**TEST BUILD — Open Sky v0.2.4-opensky (commit ${GITHUB_SHA::7})**"
+            echo "**TEST BUILD — Open Sky v0.2.5-opensky (commit ${GITHUB_SHA::7})**"
             echo ""
             echo "- Package ID: \`inc.fun.joyride\` (installs in-place over previous Open Sky / Gemini builds)"
             echo "- Gofile download: ${GOFILE_URL}"
             echo "- Provider: Google Gemini Live API only (BYOK, encrypted on-device; Get Key opens Google AI Studio)"
             echo ""
             echo "### Changes in this build"
-            echo "- Zero on-screen step/status text: removed all floating status banners, step counters (\"4 steps\", \"5 steps\"), and arrow greeting bubbles — only the arrow cursor moves and does the work silently and fast."
-            echo "- Simultaneous human phone use: distinguishes human touch interactions from programmatic Accessibility gestures, yields gracefully when your finger is on the screen so the arrow never fights or cancels your swipes/taps, and avoids forcing Home if you started while using another app."
-            echo "- Faster execution & response loop: eliminated double-sleep / 240ms dead screenshot stall after actions, removed extra \`update_plan\` turn round-trip, and sped up arrow glide/tap/scroll timings."
-            echo "- Keeps Set-of-Marks (SoM) 720p/1080p visual grounding, multi-window NMS node deduplication, scored \`AppResolver\`, \`list_apps\`, human \`open_app_drawer\`, IME search submit, and mandatory Roman English guard."
+            echo "- WhatsApp-open crash hardening: accessibility tree walks, screen-capture bitmaps, overlay add/remove, and a process-wide crash guard so one failure cannot show \"Open Sky has stopped\"."
+            echo "- Normal WhatsApp chat lists/threads are not treated as sensitive. Pause silently only on real password, OTP, PIN, or payment screens detected from field content."
+            echo "- After opening an app, Sky verifies the foreground package and continues the task. App Library fallback scrolls until the named app is found or the list end is proven."
+            echo "- Faster VAD hangover, silent Gemini Live reconnect, speech-end to first-action timing logs, Roman-only typing, and exact chat-title verification before send."
+            echo "- Fast Mode stays silent: no on-screen banners, step counters, or greeting bubbles. Only the arrow moves."
             echo ""
             echo "### Phone Test Checklist (Infinix HOT 60 Pro)"
             echo "1. App name is **Open Sky** on launcher; inside the app the assistant is **Sky**."

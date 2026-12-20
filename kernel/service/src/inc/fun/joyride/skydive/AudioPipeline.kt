@@ -8,12 +8,12 @@ import kotlin.math.sqrt
  * Pure-Kotlin far-field PCM16 audio processor:
  * - Adaptive ambient noise floor tracking
  * - 400 ms pre-roll ring buffer (5 x 80 ms frames) so the first word is never clipped
- * - 1300 ms hangover so mid-command pauses don't cut off speech
+ * - 180 ms hangover so end-of-speech is detected quickly without clipping words
  * - Smooth software AGC + soft limiter (raises distant quiet speech without clipping near speech)
  */
 internal class FarFieldAudioProcessor(
     private val preRollFrames: Int = 5,
-    private val hangoverMs: Long = 240L
+    private val hangoverMs: Long = 180L
 ) {
     private val ring = ArrayDeque<ByteArray>(preRollFrames + 1)
     private var noiseFloor = 90.0

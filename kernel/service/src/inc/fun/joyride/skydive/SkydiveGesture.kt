@@ -177,11 +177,15 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(description: GestureDescription) {
                 ax.setInjectingGesture(false)
-                done(true)
+                try { done(true) } catch (t: Throwable) {
+                    Log.w("OpenSky", "Gesture completion recovered: ${t.javaClass.simpleName}")
+                }
             }
             override fun onCancelled(description: GestureDescription) {
                 ax.setInjectingGesture(false)
-                done(false)
+                try { done(false) } catch (t: Throwable) {
+                    Log.w("OpenSky", "Gesture cancel recovered: ${t.javaClass.simpleName}")
+                }
             }
         }
         val accepted = try { ax.dispatchGesture(gesture, callback, main) }

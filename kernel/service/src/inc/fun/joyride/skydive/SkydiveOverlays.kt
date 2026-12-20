@@ -31,7 +31,9 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
     init {
         pointer.connecting()
-        wm.addView(layer, layout(MATCH_PARENT, MATCH_PARENT, FLAG_NOT_TOUCHABLE or FLAG_KEEP_SCREEN_ON))
+        runCatching {
+            wm.addView(layer, layout(MATCH_PARENT, MATCH_PARENT, FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE or FLAG_KEEP_SCREEN_ON))
+        }
     }
 
     fun connected(voice: Boolean) {
@@ -135,6 +137,6 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     override fun close() {
         dismissConfirmation()
         targetChanged(false)
-        if (layer.parent != null) wm.removeViewImmediate(layer)
+        if (layer.parent != null) runCatching { wm.removeViewImmediate(layer) }
     }
 }

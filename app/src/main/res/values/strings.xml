@@ -44,7 +44,7 @@
     <string name="pill_timeout">Max session length hit</string>
     <string name="mode_fast">Fast Mode</string>
     <string name="mode_fast_short">Fast</string>
-    <string name="mode_fast_desc">Silent execution. No voice replies, no questions, full speed with a short status line.</string>
+    <string name="mode_fast_desc">Silent execution. No voice replies, no questions, and no on-screen status text.</string>
     <string name="mode_talk">Talk Mode</string>
     <string name="mode_talk_short">Talk</string>
     <string name="mode_talk_desc">Voice conversation in Hindi / Urdu while Sky executes your commands.</string>
