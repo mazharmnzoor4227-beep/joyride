@@ -144,7 +144,7 @@ class SkydiveForeground : android.app.Service() {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
-            mediaTracker = RecentMediaTracker(applicationContext, memory).also { it.start() }
+            mediaTracker = RecentMediaTracker(applicationContext, memory) { _ -> }.also { it.start() }
 
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
