@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Rect
@@ -269,6 +270,7 @@ class SkydiveForeground : android.app.Service() {
         val snap = ax.inspectScreen(screen)
         lastSnapshot = snap
         hasInspectedScreen = true
+        gemini?.updateScreenSnapshot(snap)
         if (snap.app != "restricted_or_locked") memory.recordAppSwitch(snap.app)
         if (before != null) {
             val changed = snap.app != before.app || snap.treeHash != before.treeHash
@@ -304,7 +306,7 @@ class SkydiveForeground : android.app.Service() {
             if (ok) {
                 consecutiveFailures = 0
                 if (call.name in setOf(
-                        "open_app", "tap_element", "tap_zoomed", "tap",
+                        "open_app", "open_app_drawer", "tap_element", "tap_zoomed", "tap",
                         "double_tap", "drag_slider", "swipe", "scroll", "pinch", "type_text", "press_key"
                     )
                 ) {
@@ -408,12 +410,40 @@ class SkydiveForeground : android.app.Service() {
                         return
                     }
                     controls?.dismissGreeting()
-                    val match = resolveApp(query)
-                    if (match == null) {
-                        respond(false, "App '$query' is not installed on this phone", settleMs = 60L, before = beforeSnap)
+                    val installed = installedLauncherApps()
+                    val resolution = AppResolver.resolve(query, installed)
+                    val match = resolution.match
+                    if (match == null || resolution.score < 480) {
+                        val suggestions = JSONArray()
+                        resolution.candidates.take(5).forEach { suggestions.put("${it.label} (${it.packageName})") }
+                        respond(
+                            false,
+                            "App '$query' not matched reliably. Use `list_apps` or `open_app_drawer` to find the exact app.",
+                            settleMs = 60L,
+                            before = beforeSnap
+                        ) {
+                            if (suggestions.length() > 0) put("candidates", suggestions)
+                        }
                         return
                     }
-                    val (label, pkg) = match
+                    if (resolution.ambiguous && resolution.candidates.size > 1) {
+                        val suggestions = JSONArray()
+                        resolution.candidates.forEach {
+                            suggestions.put(JSONObject().put("name", it.label).put("package", it.packageName))
+                        }
+                        respond(
+                            false,
+                            "Multiple matching apps found for '$query'. Call `open_app` with the exact full name.",
+                            settleMs = 40L,
+                            before = beforeSnap
+                        ) {
+                            put("ambiguous", true)
+                            put("candidates", suggestions)
+                        }
+                        return
+                    }
+                    val label = match.label
+                    val pkg = match.packageName
                     if (!launchPackage(pkg)) {
                         respond(false, "Could not create launch intent for $label", settleMs = 60L, before = beforeSnap)
                         return
@@ -422,8 +452,9 @@ class SkydiveForeground : android.app.Service() {
                         if (ok) {
                             memory.recordAppSwitch(pkg, label)
                             memory.recordStep("Opened $label")
-                            respond(true, "Opened $label", settleMs = 200L, before = beforeSnap) {
+                            respond(true, "Opened $label", settleMs = 260L, before = beforeSnap) {
                                 put("verified_foreground", true)
+                                put("launched_app", label)
                                 put("launched_package", pkg)
                             }
                         } else {
@@ -438,6 +469,30 @@ class SkydiveForeground : android.app.Service() {
                                 put("expected_package", pkg)
                             }
                         }
+                    }
+                }
+
+                "list_apps" -> {
+                    val filter = call.args.optString("filter").trim()
+                    val filtered = AppResolver.filterApps(filter, installedLauncherApps(), limit = 75)
+                    val arr = JSONArray()
+                    filtered.forEach { app ->
+                        arr.put(JSONObject().put("name", app.label).put("package", app.packageName))
+                    }
+                    respond(
+                        true,
+                        "Found ${filtered.size} installed apps${if (filter.isNotEmpty()) " matching '$filter'" else ""}",
+                        settleMs = 20L,
+                        before = beforeSnap
+                    ) {
+                        put("apps", arr)
+                    }
+                }
+
+                "open_app_drawer" -> {
+                    controls?.dismissGreeting()
+                    openAppDrawerLikeHuman(beforeSnap, sw, sh) { ok, detail ->
+                        respond(ok, detail, settleMs = 260L, before = beforeSnap)
                     }
                 }
 
@@ -547,7 +602,7 @@ class SkydiveForeground : android.app.Service() {
                 }
 
                 "scroll" -> {
-                    val dir = call.args.optString("direction", "down")
+                    val dir = call.args.optString("direction", "down").lowercase()
                     val axNorm = call.args.optInt("x", 500)
                     val ayNorm = call.args.optInt("y", 500)
                     val vec = GeminiLiveProtocol.scrollCoordinates(dir, axNorm, ayNorm)
@@ -558,8 +613,18 @@ class SkydiveForeground : android.app.Service() {
                         .put("from_y", p1y.coerceIn(1, sh - 2))
                         .put("to_x", p2x.coerceIn(1, sw - 2))
                         .put("to_y", p2y.coerceIn(1, sh - 2))
+                        .put("duration_ms", 280)
                     gesture!!.apply("drag", params, sw, sh) { ok ->
-                        respond(ok, if (ok) "Scrolled $dir" else "Scroll cancelled", settleMs = 320L, before = beforeSnap)
+                        var scrolled = ok
+                        if (!scrolled && (dir == "down" || dir == "up")) {
+                            val scrollNode = beforeSnap.nodes.firstOrNull { it.scrollable }?.node
+                            if (scrollNode != null) {
+                                val act = if (dir == "down") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                                scrolled = scrollNode.performAction(act)
+                            }
+                        }
+                        respond(scrolled, if (scrolled) "Scrolled $dir" else "Scroll cancelled", settleMs = 380L, before = beforeSnap)
                     }
                 }
 
@@ -653,15 +718,38 @@ class SkydiveForeground : android.app.Service() {
                             val postTypeSnap = ax.inspectScreen(screen)
                             val sendNode = findSendButton(postTypeSnap)
                             if (sendNode == null) {
-                                respond(
-                                    false,
-                                    "Typed '$verifiedText', but Send button not found on screen",
-                                    settleMs = 80L,
-                                    before = beforeSnap
-                                ) {
-                                    put("text_verified", true)
-                                    put("verified_text", verifiedText)
-                                    put("sent_verified", false)
+                                val imeSubmitted = SkydiveEditor.submitFocused(ax, activeTarget)
+                                if (imeSubmitted) {
+                                    main.postDelayed({
+                                        if (active !== this) return@postDelayed
+                                        val afterSubmit = ax.inspectScreen(screen)
+                                        val changed = afterSubmit.treeHash != postTypeSnap.treeHash ||
+                                            afterSubmit.focusedText != verifiedText
+                                        if (changed) memory.recordStep("Submitted '$verifiedText'")
+                                        respond(
+                                            true,
+                                            if (changed) "Submitted '$verifiedText' via keyboard action"
+                                            else "Typed '$verifiedText' and pressed Enter/Search",
+                                            settleMs = 240L,
+                                            before = beforeSnap
+                                        ) {
+                                            put("text_verified", true)
+                                            put("verified_text", verifiedText)
+                                            put("sent_verified", changed)
+                                            put("submit_method", "ime_action")
+                                        }
+                                    }, 260L)
+                                } else {
+                                    respond(
+                                        false,
+                                        "Typed '$verifiedText', but Send/Search button not found on screen",
+                                        settleMs = 80L,
+                                        before = beforeSnap
+                                    ) {
+                                        put("text_verified", true)
+                                        put("verified_text", verifiedText)
+                                        put("sent_verified", false)
+                                    }
                                 }
                                 return@postDelayed
                             }
@@ -757,19 +845,10 @@ class SkydiveForeground : android.app.Service() {
                             audioMgr != null
                         }
                         "app_drawer", "spotlight" -> {
-                            val home = packageManager.resolveActivity(
-                                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
-                                0
-                            )
-                            val pkg = home?.activityInfo?.packageName
-                            if (pkg != null) {
-                                ax.startActivity(
-                                    Intent(Intent.ACTION_ALL_APPS)
-                                        .setPackage(pkg)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                                true
-                            } else false
+                            openAppDrawerLikeHuman(beforeSnap, sw, sh) { ok, detail ->
+                                respond(ok, detail, settleMs = 240L, before = beforeSnap)
+                            }
+                            return
                         }
                         "backspace" -> {
                             val window = target ?: ax.target()
@@ -838,25 +917,90 @@ class SkydiveForeground : android.app.Service() {
         }
     }
 
-    private fun resolveApp(query: String): Pair<String, String>? {
+    private fun installedLauncherApps(): List<InstalledApp> {
         val pm = packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(intent, 0)
-        val targetNorm = query.lowercase().trim()
-
-        val candidates = apps.mapNotNull { info ->
+        val apps = pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+        return apps.mapNotNull { info ->
             val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
             if (pkg == packageName) return@mapNotNull null
             val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
             if (label.isEmpty()) return@mapNotNull null
-            label to pkg
+            InstalledApp(label = label, packageName = pkg)
+        }
+    }
+
+    private fun openAppDrawerLikeHuman(
+        beforeSnap: SkydiveWindows.ScreenSnapshot,
+        sw: Int,
+        sh: Int,
+        done: (Boolean, String) -> Unit
+    ) {
+        val homeResolve = packageManager.resolveActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+        )
+        val homePkg = homeResolve?.activityInfo?.packageName
+        val alreadyOnHome = homePkg != null && ax.foregroundPackage() == homePkg
+        if (!alreadyOnHome) {
+            ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         }
 
-        return candidates.firstOrNull { it.first.equals(targetNorm, ignoreCase = true) }
-            ?: candidates.firstOrNull { it.first.lowercase().startsWith(targetNorm) }
-            ?: candidates.firstOrNull { it.first.lowercase().contains(targetNorm) }
-            ?: candidates.firstOrNull { targetNorm.contains(it.first.lowercase()) }
-            ?: candidates.firstOrNull { it.second.equals(targetNorm, ignoreCase = true) }
+        fun performDrawerSwipe() {
+            val homeSnap = ax.inspectScreen(screen)
+            // Swipe UP cleanly from y=760 -> y=200 (safely clear of the bottom gesture nav pill)
+            val vec = intArrayOf(500, 760, 500, 200)
+            val (p1x, p1y) = GeminiLiveProtocol.normalizedToPixels(vec[0], vec[1], sw, sh)
+            val (p2x, p2y) = GeminiLiveProtocol.normalizedToPixels(vec[2], vec[3], sw, sh)
+            val params = JSONObject()
+                .put("from_x", p1x.coerceIn(1, sw - 2))
+                .put("from_y", p1y.coerceIn(1, sh - 2))
+                .put("to_x", p2x.coerceIn(1, sw - 2))
+                .put("to_y", p2y.coerceIn(1, sh - 2))
+                .put("duration_ms", 260)
+            gesture!!.apply("drag", params, sw, sh) { swiped ->
+                main.postDelayed({
+                    if (active !== this) return@postDelayed
+                    val afterSwipe = ax.inspectScreen(screen)
+                    val changed = afterSwipe.treeHash != homeSnap.treeHash || afterSwipe.nodes.any { it.scrollable }
+                    if (swiped && changed) {
+                        memory.recordStep("Opened App Library")
+                        done(true, "Opened App Library (${afterSwipe.nodes.size} visible items). Scroll down to browse more or tap an app.")
+                        return@postDelayed
+                    }
+                    // Fallback: look for an "Apps" / "All apps" button or launch ACTION_ALL_APPS safely.
+                    val drawerBtn = findNode(afterSwipe, -1, "all apps", false)
+                        ?: findNode(afterSwipe, -1, "apps", true)
+                    if (drawerBtn != null) {
+                        clickNodeOrParent(drawerBtn.node)
+                        done(true, "Tapped launcher Apps button")
+                        return@postDelayed
+                    }
+                    val actOk = if (homePkg != null) {
+                        runCatching {
+                            ax.startActivity(
+                                Intent(Intent.ACTION_ALL_APPS)
+                                    .setPackage(homePkg)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                            true
+                        }.getOrDefault(false)
+                    } else false
+                    done(
+                        actOk || swiped,
+                        if (actOk || swiped) "Opened App Library" else "Could not open App Library from launcher"
+                    )
+                }, 380L)
+            }
+        }
+
+        if (alreadyOnHome) {
+            performDrawerSwipe()
+        } else {
+            main.postDelayed({
+                if (active !== this) done(false, "Session ended") else performDrawerSwipe()
+            }, 300L)
+        }
     }
 
     private fun launchPackage(pkg: String): Boolean {
@@ -893,30 +1037,56 @@ class SkydiveForeground : android.app.Service() {
         query: String,
         exact: Boolean
     ): SkydiveWindows.UiNode? {
+        val q = query.lowercase().trim()
+        fun matchesQuery(n: SkydiveWindows.UiNode, needle: String): Boolean {
+            if (needle.isEmpty()) return true
+            return n.text.lowercase().contains(needle) ||
+                n.desc.lowercase().contains(needle) ||
+                n.resId.lowercase().contains(needle)
+        }
+
         if (elemId >= 0) {
-            snap.nodes.firstOrNull { it.id == elemId }?.let { return it }
-            lastSnapshot?.nodes?.firstOrNull { it.id == elemId }?.let { prev ->
-                val sameLabel = prev.primaryLabel
-                if (sameLabel.isNotEmpty()) {
-                    snap.nodes.firstOrNull { it.primaryLabel.equals(sameLabel, ignoreCase = true) }?.let { return it }
+            val byId = snap.nodes.firstOrNull { it.id == elemId }
+            if (byId != null) {
+                if (q.isNotEmpty()) {
+                    if (matchesQuery(byId, q)) return byId
+                } else {
+                    val prev = lastSnapshot?.takeIf { it.app == snap.app }?.nodes?.firstOrNull { it.id == elemId }
+                    val prevLabel = prev?.primaryLabel.orEmpty()
+                    if (prev == null || prevLabel.isEmpty() || matchesQuery(byId, prevLabel.lowercase())) {
+                        return byId
+                    }
+                    // Layout shifted after scroll/update: relocate same label near previous position.
+                    val relocated = snap.nodes
+                        .filter { it.primaryLabel.equals(prevLabel, ignoreCase = true) }
+                        .minByOrNull { (it.cx - prev.cx) * (it.cx - prev.cx) + (it.cy - prev.cy) * (it.cy - prev.cy) }
+                    if (relocated != null) return relocated
+                }
+            } else {
+                lastSnapshot?.takeIf { it.app == snap.app }?.nodes?.firstOrNull { it.id == elemId }?.let { prev ->
+                    val sameLabel = prev.primaryLabel
+                    if (sameLabel.isNotEmpty()) {
+                        snap.nodes.firstOrNull { it.primaryLabel.equals(sameLabel, ignoreCase = true) }?.let { return it }
+                    }
                 }
             }
         }
-        if (query.isEmpty()) return null
-        val q = query.lowercase().trim()
+        if (q.isEmpty()) return null
 
-        snap.nodes.firstOrNull {
+        // Prefer interactive nodes first at every match tier so labels on background headers don't steal clicks.
+        val interactiveFirst = snap.nodes.sortedByDescending { if (it.clickable || it.editable) 1 else 0 }
+        interactiveFirst.firstOrNull {
             it.text.equals(q, ignoreCase = true) || it.desc.equals(q, ignoreCase = true)
         }?.let { return it }
 
         if (exact) return null
 
-        snap.nodes.firstOrNull { it.resId.equals(q, ignoreCase = true) }?.let { return it }
-        snap.nodes.firstOrNull {
+        interactiveFirst.firstOrNull { it.resId.equals(q, ignoreCase = true) }?.let { return it }
+        interactiveFirst.firstOrNull {
             it.text.lowercase().startsWith(q) || it.desc.lowercase().startsWith(q)
         }?.let { return it }
 
-        return snap.nodes.firstOrNull {
+        return interactiveFirst.firstOrNull {
             it.text.lowercase().contains(q) ||
                 it.desc.lowercase().contains(q) ||
                 it.resId.lowercase().contains(q)

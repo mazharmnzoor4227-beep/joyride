@@ -10,9 +10,9 @@ import org.junit.Test
 
 class ProtocolTest {
     @Test fun rotationPreservesCaptureBudgetAndEvenDimensions() {
-        assertEquals(810 to 1818, ScreenCapture.captureSize(1080, 2426))
-        assertEquals(1818 to 810, ScreenCapture.captureSize(2426, 1080))
-        assertEquals(810 to 810, ScreenCapture.captureSize(1080, 1080))
+        assertEquals(1080 to 2426, ScreenCapture.captureSize(1080, 2426))
+        assertEquals(2426 to 1080, ScreenCapture.captureSize(2426, 1080))
+        assertEquals(1080 to 1080, ScreenCapture.captureSize(1080, 1080))
     }
 
     @Test fun liveModelSelectionPrefersNativeAudioBidiModels() {
@@ -84,12 +84,12 @@ class ProtocolTest {
         assertTrue(talkSys.contains("Sky"))
 
         val declarations = talk.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
-        assertEquals(16, declarations.length())
+        assertEquals(18, declarations.length())
         val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }
         assertTrue(
             listOf(
-                "get_screen", "update_plan", "open_app", "tap_element",
-                "zoom_region", "tap_zoomed", "drag_slider", "double_tap",
+                "get_screen", "update_plan", "open_app", "list_apps", "open_app_drawer",
+                "tap_element", "zoom_region", "tap_zoomed", "drag_slider", "double_tap",
                 "pinch", "request_confirmation", "report_status"
             ).all { it in names }
         )
@@ -188,6 +188,34 @@ class ProtocolTest {
         val cleaned = CrashLogStore.scrub(raw)
         assertFalse(cleaned.contains("AIza"))
         assertTrue(cleaned.contains("[REDACTED]"))
+    }
+
+    @Test fun appResolverPicksExactAppOverShortOrPartialTraps() {
+        val apps = listOf(
+            InstalledApp("X", "com.twitter.android"),
+            InstalledApp("Go", "com.example.go"),
+            InstalledApp("WhatsApp Business", "com.whatsapp.w4b"),
+            InstalledApp("WhatsApp", "com.whatsapp"),
+            InstalledApp("YouTube Music", "com.google.android.apps.youtube.music"),
+            InstalledApp("YouTube", "com.google.android.youtube"),
+            InstalledApp("CapCut", "com.lemon.lvoverseas"),
+            InstalledApp("AI Gallery", "com.gallery.os")
+        )
+        assertEquals("com.whatsapp", AppResolver.resolve("WhatsApp", apps).match?.packageName)
+        assertEquals("com.whatsapp.w4b", AppResolver.resolve("WhatsApp Business", apps).match?.packageName)
+        assertEquals("com.google.android.youtube", AppResolver.resolve("YouTube", apps).match?.packageName)
+        assertEquals("com.lemon.lvoverseas", AppResolver.resolve("open cap cut app", apps).match?.packageName)
+        assertEquals("com.gallery.os", AppResolver.resolve("gallery", apps).match?.packageName)
+        val missing = AppResolver.resolve("SomeNonexistentToolXYZ", apps)
+        assertTrue(missing.score < 480)
+    }
+
+    @Test fun somDeduplicatorDropsRedundantOverlappingWrapper() {
+        val outer = ScreenAnnotator.MarkBox(0, 100, 200, 900, 320, interactive = false, hasLabel = false)
+        val innerClickable = ScreenAnnotator.MarkBox(1, 104, 204, 896, 316, interactive = true, hasLabel = true)
+        val otherButton = ScreenAnnotator.MarkBox(2, 100, 500, 900, 620, interactive = true, hasLabel = true)
+        val deduped = ScreenAnnotator.deduplicate(listOf(outer, innerClickable, otherButton))
+        assertEquals(listOf(1, 2), deduped.map { it.id })
     }
 
     @Test fun defaultModeIsFast() {

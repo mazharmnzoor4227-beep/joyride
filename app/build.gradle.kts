@@ -11,8 +11,8 @@ android {
         applicationId = "inc.fun.joyride"
         minSdk = 33
         targetSdk = 37
-        versionCode = 30
-        versionName = "0.2.2-opensky"
+        versionCode = 31
+        versionName = "0.2.3-opensky"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

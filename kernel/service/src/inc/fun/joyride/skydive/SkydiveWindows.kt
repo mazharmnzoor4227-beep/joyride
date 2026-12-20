@@ -103,6 +103,8 @@ class SkydiveWindows : AccessibilityService() {
         val editable: Boolean,
         val scrollable: Boolean,
         val focused: Boolean,
+        val checked: Boolean = false,
+        val selected: Boolean = false,
         val node: AccessibilityNodeInfo
     ) {
         val primaryLabel: String
@@ -120,6 +122,8 @@ class SkydiveWindows : AccessibilityService() {
             if (editable) put("editable", true)
             if (scrollable) put("scrollable", true)
             if (focused) put("focused", true)
+            if (checked) put("checked", true)
+            if (selected) put("selected", true)
         }
     }
 
@@ -195,9 +199,37 @@ class SkydiveWindows : AccessibilityService() {
         return false
     }
 
+    /** Aggregates brief visible labels from direct descendants when a clickable wrapper lacks text. */
+    private fun extractDescendantLabel(node: AccessibilityNodeInfo): String {
+        val parts = ArrayList<String>(3)
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        for (i in 0 until minOf(node.childCount, 8)) {
+            node.getChild(i)?.let(stack::addLast)
+        }
+        var steps = 0
+        while (stack.isNotEmpty() && steps < 18 && parts.size < 3) {
+            val child = stack.removeFirst()
+            steps++
+            if (child.isPassword || SkydiveEditor.sensitive(child.inputType)) continue
+            val t = (if (child.isShowingHintText) "" else child.text?.toString()).orEmpty()
+                .trim().replace(Regex("\\s+"), " ")
+            val d = (child.contentDescription ?: child.hintText)?.toString().orEmpty()
+                .trim().replace(Regex("\\s+"), " ")
+            val piece = t.ifEmpty { d }
+            if (piece.isNotEmpty() && piece !in parts) {
+                parts.add(piece.take(40))
+            } else {
+                for (i in 0 until minOf(child.childCount, 6)) {
+                    child.getChild(i)?.let(stack::addLast)
+                }
+            }
+        }
+        return parts.joinToString(" · ").take(64)
+    }
+
     /**
-     * Captures a full privacy-safe Accessibility node snapshot of the current allowed window
-     * with normalized [0..1000] bounds and centers.
+     * Captures a full privacy-safe, spatially deduplicated Accessibility node snapshot across
+     * the foreground window (and companion popups/sheets) with normalized [0..1000] bounds/centers.
      */
     fun inspectScreen(screen: Rect): ScreenSnapshot {
         val current = target() ?: return ScreenSnapshot(
@@ -212,50 +244,84 @@ class SkydiveWindows : AccessibilityService() {
             focusedField.text?.toString().orEmpty().take(120)
         } else ""
 
-        val winRoot = windows.firstOrNull { it.id == current.id }?.root
-            ?: rootInActiveWindow?.takeIf { it.packageName?.toString() == current.app }
-            ?: return ScreenSnapshot(current.app, current.editor != null || current.input != null, focusedText, emptyList(), current.app.hashCode().toLong())
+        // Gather main target window plus any visible companion popups/sheets from the same package.
+        val roots = ArrayList<AccessibilityNodeInfo>(3)
+        windows.filter { win ->
+            win.displayId == 0 &&
+                win.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                win.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                win.root != null &&
+                (win.id == current.id || win.root?.packageName?.toString() == current.app) &&
+                navigationAllowed(win.type, win.root?.packageName?.toString().orEmpty(), win.root)
+        }.sortedByDescending { if (it.id == current.id || it.isFocused) 1 else 0 }
+            .mapNotNullTo(roots) { it.root }
+
+        if (roots.isEmpty()) {
+            rootInActiveWindow?.takeIf { it.packageName?.toString() == current.app }?.let(roots::add)
+        }
+        if (roots.isEmpty()) {
+            return ScreenSnapshot(
+                current.app,
+                current.editor != null || current.input != null,
+                focusedText,
+                emptyList(),
+                current.app.hashCode().toLong()
+            )
+        }
 
         val sw = screen.width().coerceAtLeast(1)
         val sh = screen.height().coerceAtLeast(1)
-        val items = mutableListOf<UiNode>()
+        val rawItems = mutableListOf<UiNode>()
+        val rawBoxes = mutableListOf<ScreenAnnotator.MarkBox>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(winRoot)
+        roots.forEach { queue.addLast(it) }
         val bounds = Rect()
+        val clipped = Rect()
         var visited = 0
-        var hash = current.app.hashCode().toLong()
 
-        while (queue.isNotEmpty() && visited < 500 && items.size < 55) {
+        while (queue.isNotEmpty() && visited < 2400 && rawItems.size < 180) {
             val node = queue.removeFirst()
             visited++
             if (node.isPassword || SkydiveEditor.sensitive(node.inputType)) continue
 
             if (node.isVisibleToUser) {
-                val text = (if (node.isShowingHintText) "" else node.text?.toString()).orEmpty()
+                var text = (if (node.isShowingHintText) "" else node.text?.toString()).orEmpty()
                     .trim().replace(Regex("\\s+"), " ").take(64)
                 val desc = (node.contentDescription ?: node.hintText)?.toString().orEmpty()
                     .trim().replace(Regex("\\s+"), " ").take(64)
                 val resId = node.viewIdResourceName?.substringAfter('/')?.take(40).orEmpty()
                 val cls = node.className?.toString()?.substringAfterLast('.')?.take(24).orEmpty()
-                val isClick = hasClickableAncestor(node)
+                val ownClick = node.isClickable || node.isLongClickable
+                val isClick = ownClick || hasClickableAncestor(node)
                 val isEdit = node.isEditable
                 val isScroll = node.isScrollable
 
-                val meaningful = isEdit || text.isNotEmpty() || desc.isNotEmpty() ||
-                    (isClick && resId.isNotEmpty())
-                if (meaningful) {
-                    node.getBoundsInScreen(bounds)
-                    if (bounds.width() > 6 && bounds.height() > 6 && Rect.intersects(bounds, screen)) {
-                        val x1 = ((bounds.left.toFloat() / sw) * 1000f).toInt().coerceIn(0, 1000)
-                        val y1 = ((bounds.top.toFloat() / sh) * 1000f).toInt().coerceIn(0, 1000)
-                        val x2 = ((bounds.right.toFloat() / sw) * 1000f).toInt().coerceIn(0, 1000)
-                        val y2 = ((bounds.bottom.toFloat() / sh) * 1000f).toInt().coerceIn(0, 1000)
-                        val cx = ((bounds.centerX().toFloat() / sw) * 1000f).toInt().coerceIn(0, 1000)
-                        val cy = ((bounds.centerY().toFloat() / sh) * 1000f).toInt().coerceIn(0, 1000)
-                        val idx = items.size
-                        items.add(
+                node.getBoundsInScreen(bounds)
+                val onScreen = clipped.setIntersect(bounds, screen) && clipped.width() >= 8 && clipped.height() >= 8
+                if (onScreen) {
+                    val isHugeWrapper = clipped.width() > sw * 0.90f && clipped.height() > sh * 0.72f
+                    if (ownClick && text.isEmpty() && desc.isEmpty() && !isHugeWrapper) {
+                        text = extractDescendantLabel(node)
+                    }
+
+                    val hasLabel = text.isNotEmpty() || desc.isNotEmpty()
+                    val meaningful = isEdit ||
+                        hasLabel ||
+                        (ownClick && !isHugeWrapper) ||
+                        (isClick && resId.isNotEmpty() && !isHugeWrapper) ||
+                        (isScroll && clipped.height() > sh * 0.2f)
+
+                    if (meaningful && (!isHugeWrapper || isEdit || isScroll)) {
+                        val x1 = (((clipped.left - screen.left).toFloat() / sw) * 1000f).toInt().coerceIn(0, 1000)
+                        val y1 = (((clipped.top - screen.top).toFloat() / sh) * 1000f).toInt().coerceIn(0, 1000)
+                        val x2 = (((clipped.right - screen.left).toFloat() / sw) * 1000f).toInt().coerceIn(0, 1000)
+                        val y2 = (((clipped.bottom - screen.top).toFloat() / sh) * 1000f).toInt().coerceIn(0, 1000)
+                        val cx = (((clipped.centerX() - screen.left).toFloat() / sw) * 1000f).toInt().coerceIn(0, 1000)
+                        val cy = (((clipped.centerY() - screen.top).toFloat() / sh) * 1000f).toInt().coerceIn(0, 1000)
+                        val rawIdx = rawItems.size
+                        rawItems.add(
                             UiNode(
-                                id = idx,
+                                id = rawIdx,
                                 text = text,
                                 desc = desc,
                                 resId = resId,
@@ -266,20 +332,41 @@ class SkydiveWindows : AccessibilityService() {
                                 y1 = y1,
                                 x2 = x2,
                                 y2 = y2,
-                                clickable = isClick,
+                                clickable = isClick && !isHugeWrapper,
                                 editable = isEdit,
                                 scrollable = isScroll,
                                 focused = node.isFocused,
+                                checked = node.isChecked,
+                                selected = node.isSelected,
                                 node = node
                             )
                         )
-                        hash = hash * 31L + text.hashCode() + desc.hashCode() + cx * 17L + cy
+                        rawBoxes.add(
+                            ScreenAnnotator.MarkBox(
+                                id = rawIdx,
+                                x1 = x1,
+                                y1 = y1,
+                                x2 = x2,
+                                y2 = y2,
+                                interactive = (isClick && !isHugeWrapper) || isEdit,
+                                hasLabel = hasLabel || resId.isNotEmpty()
+                            )
+                        )
                     }
                 }
             }
             for (i in 0 until node.childCount) {
                 node.getChild(i)?.let(queue::addLast)
             }
+        }
+
+        val keptBoxes = ScreenAnnotator.deduplicate(rawBoxes).take(85)
+        val items = ArrayList<UiNode>(keptBoxes.size)
+        var hash = current.app.hashCode().toLong()
+        keptBoxes.forEachIndexed { newIdx, box ->
+            val orig = rawItems[box.id]
+            items.add(orig.copy(id = newIdx))
+            hash = hash * 31L + orig.text.hashCode() + orig.desc.hashCode() + orig.cx * 17L + orig.cy
         }
         return ScreenSnapshot(
             app = current.app,

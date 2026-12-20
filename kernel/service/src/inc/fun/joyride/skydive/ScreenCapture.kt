@@ -20,6 +20,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 /**
  * Captures the Android screen via MediaProjection + ImageReader.
@@ -47,6 +48,7 @@ internal class ScreenCapture(
 
     private val latestOverviewJpeg = AtomicReference<ByteArray?>(null)
     private val latestHiResCopy = AtomicReference<Bitmap?>(null)
+    @Volatile private var latestSnapshot: SkydiveWindows.ScreenSnapshot? = null
     @Volatile private var latestFrameMs = 0L
     @Volatile private var lastPassiveSentMs = 0L
     @Volatile private var lastPassiveSignature = 0L
@@ -101,8 +103,17 @@ internal class ScreenCapture(
         }
     }
 
-    fun grabFrame(afterMs: Long = 0L, waitMs: Long = 350L): ByteArray? {
+    fun updateSnapshot(snapshot: SkydiveWindows.ScreenSnapshot?) {
+        latestSnapshot = snapshot
+    }
+
+    fun grabFrame(
+        afterMs: Long = 0L,
+        waitMs: Long = 350L,
+        snapshot: SkydiveWindows.ScreenSnapshot? = null
+    ): ByteArray? {
         if (closed.get()) return null
+        if (snapshot != null) latestSnapshot = snapshot
         if (afterMs > 0L && latestFrameMs < afterMs) {
             val latch = CountDownLatch(1)
             pendingLatch = latch
@@ -110,6 +121,11 @@ internal class ScreenCapture(
                 runCatching { latch.await(waitMs, TimeUnit.MILLISECONDS) }
             }
             if (pendingLatch === latch) pendingLatch = null
+        }
+        val activeSnap = snapshot ?: latestSnapshot
+        val hiRes = latestHiResCopy.get()
+        if (hiRes != null && !hiRes.isRecycled && activeSnap != null) {
+            compressOverview(hiRes, activeSnap)?.let { return it }
         }
         return latestOverviewJpeg.get()
     }
@@ -133,15 +149,18 @@ internal class ScreenCapture(
 
         return runCatching {
             val cropped = Bitmap.createBitmap(src, x1, y1, cw, ch)
-            val targetBmp = if (cw < 420 && ch < 420) {
-                val scale = minOf(2.5f, 480f / maxOf(cw, ch))
+            val targetBmp = if (cw < 520 && ch < 520) {
+                val scale = minOf(3.0f, 560f / maxOf(cw, ch))
                 Bitmap.createScaledBitmap(
                     cropped,
                     (cw * scale).toInt().coerceAtLeast(2),
                     (ch * scale).toInt().coerceAtLeast(2),
                     true
                 ).also { if (it !== cropped) cropped.recycle() }
-            } else cropped
+            } else {
+                cropped.copy(Bitmap.Config.ARGB_8888, true).also { cropped.recycle() }
+            }
+            ScreenAnnotator.annotateZoomGrid(targetBmp)
             val out = ByteArrayOutputStream(32768)
             targetBmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
             targetBmp.recycle()
@@ -232,17 +251,25 @@ internal class ScreenCapture(
         return bmp
     }
 
-    private fun compressOverview(hiRes: Bitmap): ByteArray? {
+    private fun compressOverview(
+        hiRes: Bitmap,
+        snapshot: SkydiveWindows.ScreenSnapshot? = latestSnapshot
+    ): ByteArray? {
         val shortEdge = minOf(hiRes.width, hiRes.height)
         val scaled = if (shortEdge > OVERVIEW_SHORT_EDGE) {
             val ratio = OVERVIEW_SHORT_EDGE.toFloat() / shortEdge
             val sw = ((hiRes.width * ratio).toInt() / 2) * 2
             val sh = ((hiRes.height * ratio).toInt() / 2) * 2
             Bitmap.createScaledBitmap(hiRes, sw.coerceAtLeast(2), sh.coerceAtLeast(2), true)
-        } else hiRes
+        } else {
+            hiRes.copy(Bitmap.Config.ARGB_8888, true)
+        }
 
-        val out = ByteArrayOutputStream(32768)
-        val ok = scaled.compress(Bitmap.CompressFormat.JPEG, 68, out)
+        if (snapshot != null) {
+            ScreenAnnotator.annotateOverview(scaled, snapshot)
+        }
+        val out = ByteArrayOutputStream(49152)
+        val ok = scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
         if (scaled !== hiRes) scaled.recycle()
         return if (ok) out.toByteArray() else null
     }
@@ -280,13 +307,14 @@ internal class ScreenCapture(
     }
 
     companion object {
-        private const val OVERVIEW_SHORT_EDGE = 540
-        private const val CAPTURE_SHORT_EDGE = 810
+        private const val OVERVIEW_SHORT_EDGE = 720
+        private const val CAPTURE_SHORT_EDGE = 1080
 
         fun captureSize(width: Int, height: Int): Pair<Int, Int> {
-            val halfShort = CAPTURE_SHORT_EDGE / 2
-            val longEdge = halfShort * maxOf(width, height) / minOf(width, height) * 2
-            return if (width > height) longEdge to (halfShort * 2) else (halfShort * 2) to longEdge
+            val shortSide = minOf(width, height).coerceAtLeast(2)
+            val longSide = maxOf(width, height).coerceAtLeast(2)
+            val longEdge = ((CAPTURE_SHORT_EDGE.toDouble() * longSide / shortSide).roundToInt() / 2) * 2
+            return if (width > height) longEdge to CAPTURE_SHORT_EDGE else CAPTURE_SHORT_EDGE to longEdge
         }
     }
 }

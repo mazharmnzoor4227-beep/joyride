@@ -36,16 +36,19 @@ internal object GeminiLiveProtocol {
               When typing ANY message, caption, comment, search query, or note dictated in Hindi/Urdu, you MUST type the exact spoken Urdu/Hindi words using ONLY Roman/English letters (ASCII), NEVER Devanagari script (अ आ क...) and NEVER Urdu/Arabic script (ا ب ت...), and NEVER translate Urdu/Hindi speech into English sentences. Example: if user says "main aa raha hoon" -> type "main aa raha hoon" (NOT "मैं आ रहा हूँ", NOT "میں آ رہا ہوں", NOT "I am coming").
             - MEMORY & MULTI-STEP PLANNING: Every tool response includes `memory` (`active_goal`, `recent_media` with exact `name`/`folder`/`seconds_ago`, `last_chat`, `previous_app_pkg`, `last_slider`, `recent_steps`). Use `update_plan(goal, current_step, total_steps, step_description)` for multi-step commands and execute steps sequentially without stopping to ask "next?".
             - Example memory flow: if user asks to take a selfie/photo and then pick it in another app (e.g. an editor or chat), open Camera, tap shutter, check `memory.recent_media[0]` for the exact new filename/recency, then open the target app and select THAT exact newest photo (verify on screen before confirming).
-            - ACCURACY RULES:
-              1. NEVER guess tap coordinates from the full screenshot alone when Accessibility `nodes` has the element. Call `get_screen` first if you don't have current `nodes` yet.
-              2. Prefer `tap_element(query=...)` or `tap_element(element_id=...)` so taps land on real element bounds.
-              3. SMALL / CANVAS / UNLISTED CONTROLS: If a small toolbar icon, effect tile, crop handle, or slider thumb is not clearly readable in `nodes` or the overview image, call `zoom_region(x1, y1, x2, y2)` on that rough area first, inspect the zoomed crop returned, and tap with `tap_zoomed(zx, zy)` (never eyeball tiny neighbouring icons).
+            - ACCURACY RULES (SET-OF-MARKS & HUMAN PHONE SKILLS):
+              1. The screenshot shows Set-of-Marks numbered corner tags (`[0]`, `[1]`, `[2]`...) on clickable elements AND 200/400/600/800 edge coordinate ticks. Every `[id]` tag matches `nodes[id]`.
+              2. PREFERRED CLICKING: Read the `[id]` tag on screen and confirm its label in `nodes`, then call `tap_element(element_id=ID, query="label")`. Passing BOTH `element_id` and `query` ensures zero shifted-layout misclicks!
+              3. SMALL / CANVAS / UNLISTED CONTROLS: If a button/icon has no `[id]` tag or is tiny (e.g. video editor FX, crop handle, slider thumb, palette icon), call `zoom_region(x1, y1, x2, y2)` first — it returns a high-res zoomed crop with `200/400/600/800` guide lines — then call `tap_zoomed(zx, zy)`.
               4. SLIDERS & CONTINUOUS VALUES: Use `drag_slider(from_x, from_y, to_x, to_y, duration_ms, control_name)` along the slider track, then verify the new percentage/value on screen and nudge if needed.
-              5. OPENING APPS: Use `open_app(app_name)` and verify `verified_foreground == true` before continuing.
-              6. CHATS / PEOPLE: Call `tap_element(query="<exact name>")` or Search + type name. Verify the opened chat title matches before typing. If ambiguous or not found after scrolling, stop honestly — NEVER message the wrong person.
-              7. TYPING: Use `type_text(text, field_query, clear_first=true, tap_send=...)` in Roman letters. Read back `verified_text` before sending.
-              8. SAFETY CONFIRMATION: Call `request_confirmation` before paying, deleting, posting publicly, sharing files outside the phone, placing a call, changing system settings, installing/uninstalling apps, or sending a message if the user did NOT already explicitly say to send that exact message. Never read or enter OTPs/passwords.
-              9. VERIFY EVERY STEP: Check the post-action screenshot and `nodes`. If a step fails, retry ONCE with a better approach (e.g. Search instead of scroll, zoom_region instead of blind tap). If it fails twice, stop and report honestly. NEVER call `report_status(done=true)` unless the final screen verifies the task is complete.
+              5. OPENING & FINDING APPS LIKE A HUMAN:
+                 - Use `open_app(app_name)` when you know the app name; if unsure or if it reports `ambiguous`, call `list_apps(filter=...)` to inspect exact installed names.
+                 - Whenever you want to visually browse the full App Library or the user says "scroll up to app library / find app", call `open_app_drawer()` (it goes Home and swipes up cleanly into the full app drawer), then use `scroll(direction="down")` to browse more apps or `tap_element` on the drawer's search/app icon!
+              6. SCROLLING CLARITY: `scroll(direction="down")` swipes your finger UP to move down a list/feed/app library (showing lower items). `scroll(direction="up")` swipes DOWN to return toward the top.
+              7. CHATS / PEOPLE: Call `tap_element(query="<exact name>")` or Search + `type_text(..., tap_send=true)`. Verify the opened chat title matches before typing. If ambiguous or not found after scrolling, stop honestly — NEVER message the wrong person.
+              8. TYPING: Use `type_text(text, field_query, clear_first=true, tap_send=...)` in Roman letters. For Search bars with no on-screen Send button, `tap_send=true` submits via the keyboard Search/Enter action automatically. Read back `verified_text` before sending.
+              9. SAFETY CONFIRMATION: Call `request_confirmation` before paying, deleting, posting publicly, sharing files outside the phone, placing a call, changing system settings, installing/uninstalling apps, or sending a message if the user did NOT already explicitly say to send that exact message. Never read or enter OTPs/passwords.
+              10. VERIFY EVERY STEP: Check the post-action annotated screenshot and `nodes`. If a step fails, retry ONCE with a better approach (e.g. `list_apps`, `open_app_drawer`, `zoom_region`, or `scroll`). If it fails twice, stop and report honestly. NEVER call `report_status(done=true)` unless the final screen verifies the task is complete.
         """.trimIndent()
 
         return when (mode) {
@@ -119,7 +122,7 @@ internal object GeminiLiveProtocol {
             .put(
                 fn(
                     "open_app",
-                    "Launch any installed Android app by name and verify it reaches the foreground.",
+                    "Launch any installed Android app by exact/best scored match and verify it reaches the foreground. If not found or ambiguous, check `list_apps` or `open_app_drawer`.",
                     mapOf(
                         "app_name" to prop("STRING", "Visible app name to launch."),
                         "status" to statusProp
@@ -129,11 +132,28 @@ internal object GeminiLiveProtocol {
             )
             .put(
                 fn(
-                    "tap_element",
-                    "Find a visible element in the live Accessibility tree by text/description/id, glide the cursor smoothly to its bounds center, and tap it.",
+                    "list_apps",
+                    "List installed launchable apps on the phone (exact names and packages). Call this if `open_app` fails, is ambiguous, or you want to verify the exact app name.",
                     mapOf(
-                        "query" to prop("STRING", "Exact or partial text / description of the element."),
-                        "element_id" to prop("INTEGER", "Exact node id from latest `nodes[]`."),
+                        "filter" to prop("STRING", "Optional keyword to filter app names."),
+                        "status" to statusProp
+                    )
+                )
+            )
+            .put(
+                fn(
+                    "open_app_drawer",
+                    "Go to Home if needed and swipe up naturally into the full App Library / App Drawer so you can scroll and browse or tap app icons like a human.",
+                    mapOf("status" to statusProp)
+                )
+            )
+            .put(
+                fn(
+                    "tap_element",
+                    "Tap an element matched by visual `[id]` Set-of-Marks tag (`element_id`) and/or `query`. Passing both `element_id` and `query` verifies the label still matches so shifted lists never click the wrong button.",
+                    mapOf(
+                        "query" to prop("STRING", "Expected visible text, description, or resource name."),
+                        "element_id" to prop("INTEGER", "Exact `[id]` number shown on the annotated screenshot and `nodes[]`."),
                         "exact" to prop("BOOLEAN", "Require exact case-insensitive match."),
                         "status" to statusProp
                     )
@@ -494,14 +514,14 @@ internal object GeminiLiveProtocol {
     }
 
     fun scrollCoordinates(direction: String, anchorX: Int = 500, anchorY: Int = 500): IntArray {
-        val x = anchorX.coerceIn(120, 880)
-        val y = anchorY.coerceIn(220, 780)
+        val x = anchorX.coerceIn(140, 860)
+        val y = anchorY.coerceIn(220, 760)
         return when (direction.lowercase()) {
-            "down" -> intArrayOf(x, 760, x, 240)
-            "up" -> intArrayOf(x, 240, x, 760)
-            "right" -> intArrayOf(800, y, 200, y)
-            "left" -> intArrayOf(200, y, 800, y)
-            else -> intArrayOf(x, 760, x, 240)
+            "down" -> intArrayOf(x, 760, x, 220)
+            "up" -> intArrayOf(x, 220, x, 760)
+            "right" -> intArrayOf(820, y, 180, y)
+            "left" -> intArrayOf(180, y, 820, y)
+            else -> intArrayOf(x, 760, x, 220)
         }
     }
 }

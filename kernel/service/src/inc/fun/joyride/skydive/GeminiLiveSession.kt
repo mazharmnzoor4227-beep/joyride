@@ -162,6 +162,10 @@ internal class GeminiLiveSession(
         if (!closed.get()) screen.resize(next.first, next.second)
     }
 
+    fun updateScreenSnapshot(snapshot: SkydiveWindows.ScreenSnapshot?) {
+        if (!closed.get()) screen.updateSnapshot(snapshot)
+    }
+
     private fun handleMessage(ws: WebSocket, text: String) {
         if (closed.get() || ws !== webSocket) return
         val events = GeminiLiveProtocol.parseServerMessage(text)
@@ -270,14 +274,16 @@ internal class GeminiLiveSession(
                     runCatching { latch.await(waitSec, TimeUnit.SECONDS) }
                     if (closed.get()) return@execute
 
+                    val actionDoneAtMs = SystemClock.uptimeMillis()
                     if (settleMs > 0L) {
                         runCatching { Thread.sleep(settleMs) }
                     }
                     if (closed.get()) return@execute
 
+                    val mutating = call.name != "get_screen" && call.name != "list_apps" && call.name != "update_plan"
                     val freshFrame = screen.grabFrame(
-                        afterMs = SystemClock.uptimeMillis() - 100L,
-                        waitMs = 160L
+                        afterMs = if (mutating) actionDoneAtMs else 0L,
+                        waitMs = if (mutating) 240L else 0L
                     )
                     if (freshFrame != null) {
                         sendVideoFrame(freshFrame)
