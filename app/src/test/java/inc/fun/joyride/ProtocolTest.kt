@@ -95,7 +95,27 @@ class ProtocolTest {
         )
         val vad = talk.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
         assertEquals("START_SENSITIVITY_HIGH", vad.getString("startOfSpeechSensitivity"))
-        assertEquals(750, vad.getInt("silenceDurationMs"))
+        assertEquals("END_SENSITIVITY_HIGH", vad.getString("endOfSpeechSensitivity"))
+        assertEquals(250, vad.getInt("prefixPaddingMs"))
+        assertEquals(350, vad.getInt("silenceDurationMs"))
+
+        val pressKeyDecl = (0 until declarations.length())
+            .map { declarations.getJSONObject(it) }
+            .first { it.getString("name") == "press_key" }
+        val keyEnum = pressKeyDecl.getJSONObject("parameters").getJSONObject("properties")
+            .getJSONObject("key").getJSONArray("enum")
+        val keys = (0 until keyEnum.length()).map { keyEnum.getString(it) }
+        assertTrue(
+            listOf("quick_settings", "screenshot", "play_pause", "media_next", "media_previous", "volume_up", "volume_down", "mute")
+                .all { it in keys }
+        )
+    }
+
+    @Test fun romanScriptGuardRejectsDevanagariAndUrdu() {
+        assertFalse(GeminiLiveProtocol.containsNonRomanScript("main aa raha hoon! 10 min mein."))
+        assertFalse(GeminiLiveProtocol.containsNonRomanScript("Assalam o alaikum, ghar aa jao."))
+        assertTrue(GeminiLiveProtocol.containsNonRomanScript("मैं आ रहा हूँ"))
+        assertTrue(GeminiLiveProtocol.containsNonRomanScript("میں آ رہا ہوں"))
     }
 
     @Test fun parsesServerEventsIncludingInputTranscript() {
@@ -149,6 +169,11 @@ class ProtocolTest {
         assertEquals(3, out.size)
         val boostedRms = FarFieldAudioProcessor.computeRms(out.last(), 160)
         assertTrue("Expected boosted RMS > 400, got $boostedRms", boostedRms > 420.0)
+
+        // After hangover expires, emits explicit digital zero silence frame to trigger end-of-speech.
+        val silenceOut = processor.process(pcmWithAmplitude(0), 160, 900L)
+        assertEquals(1, silenceOut.size)
+        assertEquals(0.0, FarFieldAudioProcessor.computeRms(silenceOut[0], 160), 0.001)
     }
 
     @Test fun wakeWordMatcherHandlesHindiEnglishVariants() {

@@ -31,7 +31,9 @@ internal object GeminiLiveProtocol {
 
         val commonRules = """
             $wakeRule
-            - You have UNIVERSAL control over ANY Android app (social media, messaging, camera/gallery, video/photo editors, browsers, shopping, maps, music, settings, files, or newly installed apps). Never refuse a normal app or claim an app is unsupported.
+            - You have UNIVERSAL control over ANY Android app (social media, messaging, camera/gallery, video/photo editors, browsers, shopping, maps, music, settings, files, dialer/calls, or newly installed apps). Never refuse a normal app or claim an app is unsupported.
+            - ROMAN ENGLISH TYPING RULE (MANDATORY — ADDENDUM A):
+              When typing ANY message, caption, comment, search query, or note dictated in Hindi/Urdu, you MUST type the exact spoken Urdu/Hindi words using ONLY Roman/English letters (ASCII), NEVER Devanagari script (अ आ क...) and NEVER Urdu/Arabic script (ا ب ت...), and NEVER translate Urdu/Hindi speech into English sentences. Example: if user says "main aa raha hoon" -> type "main aa raha hoon" (NOT "मैं आ रहा हूँ", NOT "میں آ رہا ہوں", NOT "I am coming").
             - MEMORY & MULTI-STEP PLANNING: Every tool response includes `memory` (`active_goal`, `recent_media` with exact `name`/`folder`/`seconds_ago`, `last_chat`, `previous_app_pkg`, `last_slider`, `recent_steps`). Use `update_plan(goal, current_step, total_steps, step_description)` for multi-step commands and execute steps sequentially without stopping to ask "next?".
             - Example memory flow: if user asks to take a selfie/photo and then pick it in another app (e.g. an editor or chat), open Camera, tap shutter, check `memory.recent_media[0]` for the exact new filename/recency, then open the target app and select THAT exact newest photo (verify on screen before confirming).
             - ACCURACY RULES:
@@ -41,8 +43,8 @@ internal object GeminiLiveProtocol {
               4. SLIDERS & CONTINUOUS VALUES: Use `drag_slider(from_x, from_y, to_x, to_y, duration_ms, control_name)` along the slider track, then verify the new percentage/value on screen and nudge if needed.
               5. OPENING APPS: Use `open_app(app_name)` and verify `verified_foreground == true` before continuing.
               6. CHATS / PEOPLE: Call `tap_element(query="<exact name>")` or Search + type name. Verify the opened chat title matches before typing. If ambiguous or not found after scrolling, stop honestly — NEVER message the wrong person.
-              7. TYPING: Use `type_text(text, field_query, clear_first=true, tap_send=...)`. Read back `verified_text` before sending.
-              8. SAFETY CONFIRMATION: Call `request_confirmation` before paying, deleting, posting publicly, sharing files outside the phone, changing system settings, installing/uninstalling apps, or sending a message if the user did NOT already explicitly say to send that exact message. Never read or enter OTPs/passwords.
+              7. TYPING: Use `type_text(text, field_query, clear_first=true, tap_send=...)` in Roman letters. Read back `verified_text` before sending.
+              8. SAFETY CONFIRMATION: Call `request_confirmation` before paying, deleting, posting publicly, sharing files outside the phone, placing a call, changing system settings, installing/uninstalling apps, or sending a message if the user did NOT already explicitly say to send that exact message. Never read or enter OTPs/passwords.
               9. VERIFY EVERY STEP: Check the post-action screenshot and `nodes`. If a step fails, retry ONCE with a better approach (e.g. Search instead of scroll, zoom_region instead of blind tap). If it fails twice, stop and report honestly. NEVER call `report_status(done=true)` unless the final screen verifies the task is complete.
         """.trimIndent()
 
@@ -249,9 +251,9 @@ internal object GeminiLiveProtocol {
             .put(
                 fn(
                     "type_text",
-                    "Focus the real editable field from the node tree, set exact text, verify the text landed, and optionally tap the real Send/Search button.",
+                    "Focus the real editable field from the node tree, set exact Roman-letter text (never Devanagari or Urdu script), verify the text landed, and optionally tap the real Send/Search button.",
                     mapOf(
-                        "text" to prop("STRING", "Exact text to type."),
+                        "text" to prop("STRING", "Exact text in Roman English letters (ASCII). For Hindi/Urdu words use Roman Urdu/Hindi e.g. 'main aa raha hoon'."),
                         "field_query" to prop("STRING", "Optional label/hint of field to focus."),
                         "clear_first" to prop("BOOLEAN", "True to replace existing text cleanly (default true)."),
                         "tap_send" to prop("BOOLEAN", "True to tap the real Send/Search button after verification."),
@@ -263,12 +265,17 @@ internal object GeminiLiveProtocol {
             .put(
                 fn(
                     "press_key",
-                    "Press a system navigation key.",
+                    "Press a system navigation, screenshot, or media/volume key.",
                     mapOf(
                         "key" to prop(
                             "STRING",
                             "Key to press.",
-                            listOf("back", "home", "recents", "backspace", "notifications", "app_drawer")
+                            listOf(
+                                "back", "home", "recents", "backspace", "notifications",
+                                "quick_settings", "app_drawer", "screenshot",
+                                "play_pause", "media_next", "media_previous",
+                                "volume_up", "volume_down", "mute"
+                            )
                         ),
                         "status" to statusProp
                     ),
@@ -331,9 +338,9 @@ internal object GeminiLiveProtocol {
             JSONObject()
                 .put("disabled", false)
                 .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                .put("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
-                .put("prefixPaddingMs", 300)
-                .put("silenceDurationMs", 750)
+                .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                .put("prefixPaddingMs", 250)
+                .put("silenceDurationMs", 350)
         )
 
         val setup = JSONObject()
@@ -470,6 +477,20 @@ internal object GeminiLiveProtocol {
         val sx = x1 + ((zx.coerceIn(0, 1000) / 1000f) * (x2 - x1)).toInt()
         val sy = y1 + ((zy.coerceIn(0, 1000) / 1000f) * (y2 - y1)).toInt()
         return sx.coerceIn(0, 1000) to sy.coerceIn(0, 1000)
+    }
+
+    fun containsNonRomanScript(text: String): Boolean {
+        for (ch in text) {
+            val code = ch.code
+            val isDevanagari = code in 0x0900..0x097F
+            val isArabicUrdu = code in 0x0600..0x06FF ||
+                code in 0x0750..0x077F ||
+                code in 0x08A0..0x08FF ||
+                code in 0xFB50..0xFDFF ||
+                code in 0xFE70..0xFEFF
+            if (isDevanagari || isArabicUrdu) return true
+        }
+        return false
     }
 
     fun scrollCoordinates(direction: String, anchorX: Int = 500, anchorY: Int = 500): IntArray {

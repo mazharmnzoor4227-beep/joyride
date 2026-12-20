@@ -614,7 +614,7 @@ internal class SettingsView(
         gravity = Gravity.START
         accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
     }
-    private val verifyBtn = context.pill("Verify & Save Key") {
+    private val verifyBtn = context.pill("Test & Save Key") {
         onVerifyAndSave(keyInput.text?.toString().orEmpty())
     }
     private val clearBtn = context.pill(context.getString(R.string.clear_key), primary = false) {
@@ -799,7 +799,7 @@ internal class SettingsView(
 
     fun renderState(busy: Boolean, statusText: String?, isError: Boolean) {
         verifyBtn.isEnabled = !busy
-        verifyBtn.text = if (busy) "Verifying with Gemini…" else "Verify & Save Key"
+        verifyBtn.text = if (busy) "Testing with Gemini…" else "Test & Save Key"
         verifyBtn.alpha = if (busy) .6f else 1f
         keyInput.isEnabled = !busy
         pasteButton.isEnabled = !busy
@@ -813,7 +813,7 @@ internal class SettingsView(
                 keyStatus.setTextColor(if (isError) 0xffff6b6b.toInt() else 0xff4ade80.toInt())
             }
             hasSaved -> {
-                keyStatus.text = "Verified (${store.maskedKeyHint()}) · Model: ${store.verifiedModel}"
+                keyStatus.text = "Connected (${store.maskedKeyHint()}) · Model: ${store.verifiedModel}"
                 keyStatus.setTextColor(0xff4ade80.toInt())
             }
             else -> {

@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
  * Only the images move. Gesture delivery never waits for an animation. */
 internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private val d = resources.displayMetrics.density
-    private val glide = PathInterpolator(.2f, 0f, .15f, 1f)
+    private val glide = PathInterpolator(.22f, 1f, .36f, 1f)
     private val ink = 0xff161522.toInt()
     // A visual position only. Input authorization and gesture coordinates belong to the current window.
     private var destination: PointF? = null
@@ -24,12 +24,11 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private var greeting: SkydiveAnnouncement? = null
     private var greetingPending = false
     private var connecting = false
-    // The rounded tip of the rendered cursor is at (4, 4) inside its 44 dp box.
+    // Hardware-layered cursor for smooth 60/120fps GPU-composited gliding.
     private val cursor = ImageView(context).apply {
         setImageResource(R.drawable.cursor)
-        setLayerType(LAYER_TYPE_SOFTWARE, Paint().apply {
-            setShadowLayer(2.5f*d, 0f, 1f*d, 0xbd10142c.toInt())
-        })
+        setLayerType(LAYER_TYPE_HARDWARE, null)
+        elevation = 3f * d
     }
     // Animate only rotation, around the tip. Gliding and pressing own translation and scale.
     private val idle = CursorIdle()
@@ -176,7 +175,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         move(x, y, press, travelMs)
     }
 
-    fun glideTo(x: Float, y: Float, travelMs: Long = 140) {
+    fun glideTo(x: Float, y: Float, travelMs: Long = 105) {
         available = true
         dismissGreeting()
         move(x, y, false, travelMs)
@@ -206,12 +205,16 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
             cursor.scaleX = sx
             cursor.scaleY = sy
             if (cursor.alpha == 0f) {
-                cursor.translationX = left
-                cursor.translationY = top
+                cursor.translationX = width * 0.5f - cursor.pivotX
+                cursor.translationY = height * 0.5f - cursor.pivotY
                 cursor.alpha = 1f
-            } else {
+            }
+            if (travelMs > 0L) {
                 cursor.animate().translationX(left).translationY(top)
                     .setDuration(travelMs).setInterpolator(glide).start()
+            } else {
+                cursor.translationX = left
+                cursor.translationY = top
             }
         }
         if (!press) return

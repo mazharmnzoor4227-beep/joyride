@@ -237,7 +237,7 @@ class MainActivity : ComponentActivity() {
                 when (result) {
                     is VerificationResult.Success -> {
                         store.saveVerifiedKey(rawKey, result.model)
-                        keyStatusText = "Verified and saved · Model: ${result.model}"
+                        keyStatusText = "Connected · Model: ${result.model}"
                         keyStatusError = false
                         message = ""
                         if (settingsReturnPage == Page.KEY_SETUP) {

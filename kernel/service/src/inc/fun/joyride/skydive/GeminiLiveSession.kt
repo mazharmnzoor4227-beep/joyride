@@ -59,6 +59,7 @@ internal class GeminiLiveSession(
     @Volatile private var executingTools = false
     @Volatile private var webSocket: WebSocket? = null
     @Volatile private var reconnectAttempts = 0
+    @Volatile private var lastSpeechEndMs = 0L
 
     private val wsExecutor = Executors.newSingleThreadExecutor { Thread(it, "Sky-ToolWorker") }
     private val audioOutQueue = LinkedBlockingQueue<ByteArray>(256)
@@ -200,6 +201,12 @@ internal class GeminiLiveSession(
                     }
                 }
                 is ServerEvent.ToolCalls -> {
+                    val isDebug = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                    if (isDebug && lastSpeechEndMs > 0L) {
+                        val delta = SystemClock.uptimeMillis() - lastSpeechEndMs
+                        Log.d("OpenSky", "Latency speechEnd->firstToolCall=${delta}ms")
+                        lastSpeechEndMs = 0L
+                    }
                     handleToolCalls(event.calls)
                 }
                 ServerEvent.TurnComplete -> {
@@ -269,8 +276,8 @@ internal class GeminiLiveSession(
                     if (closed.get()) return@execute
 
                     val freshFrame = screen.grabFrame(
-                        afterMs = SystemClock.uptimeMillis() - 120L,
-                        waitMs = 350L
+                        afterMs = SystemClock.uptimeMillis() - 100L,
+                        waitMs = 160L
                     )
                     if (freshFrame != null) {
                         sendVideoFrame(freshFrame)
@@ -367,10 +374,17 @@ internal class GeminiLiveSession(
 
         audioInThread = Thread({
             val chunk = ByteArray(2560) // 80ms @ 16kHz 16-bit mono
+            var wasSpeaking = false
             while (!closed.get()) {
                 val read = recorder.read(chunk, 0, chunk.size)
                 if (read > 0 && connected && !closed.get()) {
-                    val outFrames = audioProcessor.process(chunk, read, SystemClock.uptimeMillis())
+                    val now = SystemClock.uptimeMillis()
+                    val outFrames = audioProcessor.process(chunk, read, now)
+                    val nowSpeaking = audioProcessor.isSpeaking
+                    if (wasSpeaking && !nowSpeaking) {
+                        lastSpeechEndMs = now
+                    }
+                    wasSpeaking = nowSpeaking
                     for (frame in outFrames) {
                         if (!closed.get() && connected) sendAudioChunk(frame)
                     }

@@ -12,10 +12,12 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
@@ -393,7 +395,7 @@ class SkydiveForeground : android.app.Service() {
                         .put("mouse_button", if (longPress) "right" else "left")
                     gesture!!.apply(method, params, sw, sh) { ok ->
                         memory.recordStep("Tapped zoomed ($sx,$sy)")
-                        respond(ok, if (ok) "Tapped zoomed at [$sx,$sy]" else "Zoom tap cancelled", settleMs = 340L, before = beforeSnap) {
+                        respond(ok, if (ok) "Tapped zoomed at [$sx,$sy]" else "Zoom tap cancelled", settleMs = 220L, before = beforeSnap) {
                             put("mapped_screen_coords", JSONArray().put(sx).put(sy))
                         }
                     }
@@ -475,7 +477,7 @@ class SkydiveForeground : android.app.Service() {
                             tapped,
                             if (tapped) "Tapped '$label' at [${matched.cx},${matched.cy}]"
                             else "Tap cancelled on '$label'",
-                            settleMs = 340L,
+                            settleMs = 220L,
                             before = beforeSnap
                         ) {
                             put("found", true)
@@ -511,7 +513,7 @@ class SkydiveForeground : android.app.Service() {
                         .put("mouse_button", if (longPress) "right" else "left")
                     gesture!!.apply(method, params, sw, sh) { ok ->
                         if (ok) memory.recordStep("${call.name} ($nx,$ny)")
-                        respond(ok, if (ok) "Tapped ($nx,$ny)" else "Tap cancelled by system", settleMs = 320L, before = beforeSnap)
+                        respond(ok, if (ok) "Tapped ($nx,$ny)" else "Tap cancelled by system", settleMs = 200L, before = beforeSnap)
                     }
                 }
 
@@ -581,6 +583,15 @@ class SkydiveForeground : android.app.Service() {
                         respond(false, "Text cannot be empty", settleMs = 40L, before = beforeSnap)
                         return
                     }
+                    if (GeminiLiveProtocol.containsNonRomanScript(text)) {
+                        respond(
+                            false,
+                            "Non-Roman script rejected! Rewrite the exact spoken Hindi/Urdu words using ONLY Roman English letters (ASCII), e.g. 'main aa raha hoon'. Never use Devanagari or Urdu script.",
+                            settleMs = 20L,
+                            before = beforeSnap
+                        ) { put("roman_violation", true) }
+                        return
+                    }
                     val fieldQuery = call.args.optString("field_query").trim()
                     val clearFirst = call.args.optBoolean("clear_first", true)
                     val tapSend = call.args.optBoolean("tap_send", false)
@@ -617,10 +628,20 @@ class SkydiveForeground : android.app.Service() {
                             ) { put("text_verified", false) }
                             return
                         }
+                        if (GeminiLiveProtocol.containsNonRomanScript(verifiedText)) {
+                            SkydiveEditor.clearFocused(ax, activeTarget)
+                            respond(
+                                false,
+                                "Typed text contained non-Roman characters and was cleared. Rewrite in Roman English letters only.",
+                                settleMs = 40L,
+                                before = beforeSnap
+                            ) { put("roman_violation", true) }
+                            return
+                        }
                         memory.recordStep("Typed '${verifiedText.take(30)}'")
 
                         if (!tapSend) {
-                            respond(true, "Typed and verified '$verifiedText'", settleMs = 200L, before = beforeSnap) {
+                            respond(true, "Typed and verified '$verifiedText'", settleMs = 150L, before = beforeSnap) {
                                 put("text_verified", true)
                                 put("verified_text", verifiedText)
                             }
@@ -652,7 +673,7 @@ class SkydiveForeground : android.app.Service() {
                             gesture!!.apply("click", sendParams, sw, sh) { sendClickOk ->
                                 val clicked = sendClickOk || clickNodeOrParent(sendNode.node)
                                 if (!clicked) {
-                                    respond(false, "Could not tap Send button", settleMs = 120L, before = beforeSnap) {
+                                    respond(false, "Could not tap Send button", settleMs = 100L, before = beforeSnap) {
                                         put("text_verified", true)
                                         put("sent_verified", false)
                                     }
@@ -666,7 +687,7 @@ class SkydiveForeground : android.app.Service() {
                                     respond(
                                         true,
                                         if (cleared) "Sent '$verifiedText'" else "Tapped Send button",
-                                        settleMs = 80L,
+                                        settleMs = 60L,
                                         before = beforeSnap
                                     ) {
                                         put("text_verified", true)
@@ -674,9 +695,9 @@ class SkydiveForeground : android.app.Service() {
                                         put("sent_verified", cleared)
                                         put("send_button", sendNode.primaryLabel.ifEmpty { sendNode.resId })
                                     }
-                                }, 400L)
+                                }, 320L)
                             }
-                        }, 180L)
+                        }, 140L)
                     }
 
                     if (needsFocusTap && editNode != null) {
@@ -687,7 +708,7 @@ class SkydiveForeground : android.app.Service() {
                             .put("mouse_button", "left")
                         gesture!!.apply("click", focusParams, sw, sh) { focusOk ->
                             if (!focusOk) clickNodeOrParent(editNode.node)
-                            main.postDelayed({ performTypeAndOptionalSend() }, 280L)
+                            main.postDelayed({ performTypeAndOptionalSend() }, 220L)
                         }
                     } else if (window?.editor == null && window?.input == null) {
                         respond(
@@ -704,11 +725,37 @@ class SkydiveForeground : android.app.Service() {
                 "press_key" -> {
                     val key = call.args.optString("key").lowercase()
                     controls?.dismissGreeting()
+                    val audioMgr = getSystemService(AudioManager::class.java)
+                    fun sendMediaKey(keyCode: Int): Boolean {
+                        if (audioMgr == null) return false
+                        val now = SystemClock.uptimeMillis()
+                        audioMgr.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+                        audioMgr.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+                        return true
+                    }
                     val ok = when (key) {
                         "back", "esc", "escape" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                         "home" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
                         "recents" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
                         "notifications" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+                        "quick_settings" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+                        "power_dialog" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_POWER_DIALOG)
+                        "screenshot" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+                        "play_pause" -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                        "media_next" -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                        "media_previous" -> sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                        "volume_up" -> {
+                            audioMgr?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                            audioMgr != null
+                        }
+                        "volume_down" -> {
+                            audioMgr?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                            audioMgr != null
+                        }
+                        "mute" -> {
+                            audioMgr?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+                            audioMgr != null
+                        }
                         "app_drawer", "spotlight" -> {
                             val home = packageManager.resolveActivity(
                                 Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
@@ -730,7 +777,7 @@ class SkydiveForeground : android.app.Service() {
                         }
                         else -> false
                     }
-                    respond(ok, if (ok) "Pressed $key" else "Could not press $key", settleMs = 340L, before = beforeSnap)
+                    respond(ok, if (ok) "Pressed $key" else "Could not press $key", settleMs = 260L, before = beforeSnap)
                 }
 
                 "request_confirmation" -> {

@@ -74,19 +74,19 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         if (phase == "down" && id <= lastId) return done(false)
         when (method) {
             "skydive_cursor" -> {
-                overlay.glideTo(x, y, 140)
+                overlay.glideTo(x, y, 105)
                 done(true)
             }
             "click" -> {
-                val holdMs = if (p.optString("mouse_button") == "right") 650L else 60L
-                overlay.glideTo(x, y, 140)
+                val holdMs = if (p.optString("mouse_button") == "right") 650L else 55L
+                overlay.glideTo(x, y, 105)
                 main.postDelayed({
                     overlay.tapPulse(x, y)
                     dispatch(StrokeDescription(at(x, y), 0, holdMs), done)
-                }, 145)
+                }, 110)
             }
             "double_tap" -> {
-                overlay.glideTo(x, y, 140)
+                overlay.glideTo(x, y, 105)
                 main.postDelayed({
                     overlay.tapPulse(x, y)
                     dispatch(StrokeDescription(at(x, y), 0, 45)) { firstOk ->
@@ -96,10 +96,10 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
                             main.postDelayed({
                                 overlay.tapPulse(x, y)
                                 dispatch(StrokeDescription(at(x, y), 0, 45), done)
-                            }, 75)
+                            }, 70)
                         }
                     }
-                }, 145)
+                }, 110)
             }
             "pinch" -> {
                 val zoomIn = p.optBoolean("zoom_in", true)

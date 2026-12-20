@@ -13,13 +13,14 @@ import kotlin.math.sqrt
  */
 internal class FarFieldAudioProcessor(
     private val preRollFrames: Int = 5,
-    private val hangoverMs: Long = 1300L
+    private val hangoverMs: Long = 240L
 ) {
     private val ring = ArrayDeque<ByteArray>(preRollFrames + 1)
     private var noiseFloor = 90.0
     private var smoothedGain = 1.0
     private var lastVoiceMs = -10_000L
     private var speaking = false
+    private var trailingSilenceFrames = 0
 
     val isSpeaking: Boolean get() = speaking
 
@@ -29,18 +30,18 @@ internal class FarFieldAudioProcessor(
         smoothedGain = 1.0
         lastVoiceMs = -10_000L
         speaking = false
+        trailingSilenceFrames = 0
     }
 
     /**
      * Processes one 16-bit little-endian PCM chunk.
-     * Returns zero or more processed chunks to send (multiple when flushing the pre-roll buffer),
-     * or emptyList() during long ambient silence.
+     * Flushes 400 ms pre-roll when speech starts, and emits explicit digital silence
+     * right after the short hangover so Gemini's end-of-speech VAD triggers immediately (< 1s).
      */
     fun process(pcm: ByteArray, length: Int, nowMs: Long): List<ByteArray> {
         if (length <= 1) return emptyList()
         val rawRms = computeRms(pcm, length)
 
-        // Update noise floor slowly on quiet frames; drop rapidly if ambient becomes quieter.
         if (!speaking || rawRms < noiseFloor * 1.4) {
             val alpha = if (rawRms < noiseFloor) 0.15 else 0.02
             noiseFloor = (noiseFloor * (1.0 - alpha) + rawRms * alpha).coerceIn(45.0, 260.0)
@@ -53,6 +54,7 @@ internal class FarFieldAudioProcessor(
             val wasSpeaking = speaking
             speaking = true
             lastVoiceMs = nowMs
+            trailingSilenceFrames = 0
             if (!wasSpeaking && ring.isNotEmpty()) {
                 val flushed = ArrayList<ByteArray>(ring.size + 1)
                 while (ring.isNotEmpty()) flushed.add(ring.removeFirst())
@@ -67,7 +69,16 @@ internal class FarFieldAudioProcessor(
             return listOf(normalized)
         }
 
-        speaking = false
+        if (speaking) {
+            speaking = false
+            trailingSilenceFrames = 5 // 400 ms of clean digital 0x00 to trigger server VAD immediately
+        }
+
+        if (trailingSilenceFrames > 0) {
+            trailingSilenceFrames--
+            return listOf(ByteArray(length))
+        }
+
         if (ring.size >= preRollFrames) ring.removeFirst()
         ring.addLast(normalized)
         return emptyList()
