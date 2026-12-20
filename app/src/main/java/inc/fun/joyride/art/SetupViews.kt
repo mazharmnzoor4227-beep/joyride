@@ -672,27 +672,30 @@ internal class SettingsView(
         }
         addView(header, MATCH_PARENT, WRAP_CONTENT)
 
-        addView(sectionLabel("Gemini API Key (Google AI Studio)").apply {
+        addView(sectionLabel("Gemini API Key").apply {
             topMargin(context.dp(18))
         })
         addView(context.label("Your key is encrypted on this phone and never leaves your device except to talk directly to Google Gemini.", size = 14).apply {
             gravity = Gravity.START
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(4) })
 
-        addView(context.label("Get a free API key in Google AI Studio", size = 14, color = 0xff67b3ff.toInt(), weight = 600).apply {
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            minimumHeight = context.dp(40)
-            setOnClickListener { onGetKey() }
-        }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = context.dp(4) })
+        addView(keyInput, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(10) })
 
-        addView(keyInput, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(6) })
-
+        val getKeyButton = smallAction("Get Key") { onGetKey() }.apply {
+            setTextColor(0xff67b3ff.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = context.dp(100).toFloat()
+                setColor(0xff1c2433.toInt())
+                setStroke(maxOf(1, context.dp(1)), 0xff67b3ff.toInt())
+            }
+        }
         val inputActions = LinearLayout(context).apply {
             orientation = HORIZONTAL
-            addView(pasteButton, LayoutParams(WRAP_CONTENT, context.dp(36)))
-            addView(toggleReveal, LayoutParams(WRAP_CONTENT, context.dp(36)).apply { marginStart = context.dp(8) })
+            addView(getKeyButton, LayoutParams(WRAP_CONTENT, context.dp(38)))
+            addView(pasteButton, LayoutParams(WRAP_CONTENT, context.dp(38)).apply { marginStart = context.dp(8) })
+            addView(toggleReveal, LayoutParams(WRAP_CONTENT, context.dp(38)).apply { marginStart = context.dp(8) })
         }
-        addView(inputActions, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(8) })
+        addView(inputActions, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(10) })
         addView(keyStatus, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(10) })
         addView(verifyBtn, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(14) })
         addView(clearBtn, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(10) })

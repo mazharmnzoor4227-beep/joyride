@@ -149,6 +149,38 @@ class SetupTest {
         assertFalse(StartWidget.takeOffer(context, setup))
     }
 
+    @Test fun settingsHasGetKeyButtonBelowKeyInput() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            var openedAiStudio = false
+            val settings = inc.`fun`.joyride.art.SettingsView(
+                context = context,
+                store = GeminiConfigStore(context),
+                back = {},
+                onGetKey = { openedAiStudio = true },
+                onVerifyAndSave = {},
+                onClearKey = {},
+                onModeChanged = {},
+                onVoiceChanged = {},
+                onOpenAccessibility = {},
+                onOpenAppInfo = {},
+                onClearMemory = {},
+                onViewCrashLogs = {}
+            )
+            val width = context.dp(412)
+            val height = context.dp(1200)
+            settings.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+            )
+            settings.layout(0, 0, width, height)
+            val keyField = settings.descendants().filterIsInstance<android.widget.EditText>().single()
+            val getKeyBtn = settings.descendants().filterIsInstance<Button>().single { it.text == "Get Key" }
+            assertTrue("Get Key button must sit below key input", getKeyBtn.top >= keyField.bottom)
+            assertTrue(getKeyBtn.performClick())
+            assertTrue(openedAiStudio)
+        }
+    }
+
     @Test fun menuShowsSettingsAndAbout() {
         assumeFalse(SkydiveWindows.instance != null)
         setup.edit().putBoolean("welcomed", true).putBoolean("finished", true).commit()
