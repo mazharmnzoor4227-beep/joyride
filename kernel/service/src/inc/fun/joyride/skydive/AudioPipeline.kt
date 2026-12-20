@@ -125,7 +125,7 @@ internal object WakeWordMatcher {
     fun containsWakeWord(transcript: String): Boolean {
         if (transcript.isBlank()) return false
         val tokens = transcript.lowercase()
-            .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
         return tokens.any { it in variants }
