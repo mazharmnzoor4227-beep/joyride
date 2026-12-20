@@ -22,8 +22,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Captures the Android screen via MediaProjection + ImageReader as compact JPEGs
- * without requiring WebRTC native libraries.
+ * Captures the Android screen via MediaProjection + ImageReader.
+ * Keeps a crisp high-res frame locally for two-pass zoom/crop grounding of small UI controls,
+ * while sending compact downscaled JPEGs for fast mobile-data streaming.
  */
 internal class ScreenCapture(
     private val context: Context,
@@ -35,7 +36,7 @@ internal class ScreenCapture(
     private val onPassiveFrame: (ByteArray) -> Unit
 ) : AutoCloseable {
 
-    private val thread = HandlerThread("Gemini-ScreenCapture").apply { start() }
+    private val thread = HandlerThread("Sky-ScreenCapture").apply { start() }
     private val handler = Handler(thread.looper)
     private val closed = AtomicBoolean(false)
     private var projection: MediaProjection? = null
@@ -44,7 +45,8 @@ internal class ScreenCapture(
     private var reusableBitmap: Bitmap? = null
     private var reusableRowBuffer: ByteArray? = null
 
-    private val latestJpeg = AtomicReference<ByteArray?>(null)
+    private val latestOverviewJpeg = AtomicReference<ByteArray?>(null)
+    private val latestHiResCopy = AtomicReference<Bitmap?>(null)
     @Volatile private var latestFrameMs = 0L
     @Volatile private var lastPassiveSentMs = 0L
     @Volatile private var lastPassiveSignature = 0L
@@ -74,7 +76,7 @@ internal class ScreenCapture(
                 mp.registerCallback(projectionCallback, handler)
                 createPipeline(width, height)
             } catch (e: Exception) {
-                Log.w("Joyride", "ScreenCapture start failed: ${e.javaClass.simpleName}")
+                Log.w("OpenSky", "ScreenCapture start failed: ${e.javaClass.simpleName}")
                 onStopped()
             }
         }
@@ -88,6 +90,7 @@ internal class ScreenCapture(
             height = nextH
             reusableBitmap?.recycle()
             reusableBitmap = null
+            latestHiResCopy.getAndSet(null)?.recycle()
             val oldReader = reader
             val newReader = createImageReader(nextW, nextH)
             reader = newReader
@@ -98,9 +101,6 @@ internal class ScreenCapture(
         }
     }
 
-    /**
-     * Waits briefly for a fresh frame captured after [afterMs] (or returns latest cached JPEG).
-     */
     fun grabFrame(afterMs: Long = 0L, waitMs: Long = 350L): ByteArray? {
         if (closed.get()) return null
         if (afterMs > 0L && latestFrameMs < afterMs) {
@@ -111,7 +111,42 @@ internal class ScreenCapture(
             }
             if (pendingLatch === latch) pendingLatch = null
         }
-        return latestJpeg.get()
+        return latestOverviewJpeg.get()
+    }
+
+    /**
+     * Crops a normalized [0..1000] region from the crisp high-resolution bitmap
+     * for two-pass grounding of small icons, toggles, and sliders.
+     */
+    fun grabZoomCrop(nx1: Int, ny1: Int, nx2: Int, ny2: Int): ByteArray? {
+        if (closed.get()) return null
+        val src = latestHiResCopy.get() ?: return null
+        if (src.isRecycled) return null
+        val w = src.width
+        val h = src.height
+        val x1 = ((nx1.coerceIn(0, 990) / 1000f) * w).toInt().coerceIn(0, w - 2)
+        val y1 = ((ny1.coerceIn(0, 990) / 1000f) * h).toInt().coerceIn(0, h - 2)
+        val x2 = ((nx2.coerceIn(nx1 + 10, 1000) / 1000f) * w).toInt().coerceIn(x1 + 2, w)
+        val y2 = ((ny2.coerceIn(ny1 + 10, 1000) / 1000f) * h).toInt().coerceIn(y1 + 2, h)
+        val cw = (x2 - x1).coerceAtLeast(2)
+        val ch = (y2 - y1).coerceAtLeast(2)
+
+        return runCatching {
+            val cropped = Bitmap.createBitmap(src, x1, y1, cw, ch)
+            val targetBmp = if (cw < 420 && ch < 420) {
+                val scale = minOf(2.5f, 480f / maxOf(cw, ch))
+                Bitmap.createScaledBitmap(
+                    cropped,
+                    (cw * scale).toInt().coerceAtLeast(2),
+                    (ch * scale).toInt().coerceAtLeast(2),
+                    true
+                ).also { if (it !== cropped) cropped.recycle() }
+            } else cropped
+            val out = ByteArrayOutputStream(32768)
+            targetBmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            targetBmp.recycle()
+            out.toByteArray()
+        }.getOrNull()
     }
 
     private fun createPipeline(w: Int, h: Int) {
@@ -119,7 +154,7 @@ internal class ScreenCapture(
         reader = r
         val density = context.resources.displayMetrics.densityDpi
         display = projection!!.createVirtualDisplay(
-            "Joyride-Screen",
+            "OpenSky-Screen",
             w,
             h,
             density,
@@ -145,9 +180,13 @@ internal class ScreenCapture(
     }
 
     private fun processImage(image: Image) {
-        val jpeg = encodeJpeg(image) ?: return
+        val hiRes = extractBitmap(image) ?: return
+        val copy = hiRes.copy(Bitmap.Config.ARGB_8888, false)
+        latestHiResCopy.getAndSet(copy)?.recycle()
+
+        val jpeg = compressOverview(hiRes) ?: return
         val now = SystemClock.uptimeMillis()
-        latestJpeg.set(jpeg)
+        latestOverviewJpeg.set(jpeg)
         latestFrameMs = now
         pendingLatch?.countDown()
 
@@ -160,7 +199,7 @@ internal class ScreenCapture(
         }
     }
 
-    private fun encodeJpeg(image: Image): ByteArray? {
+    private fun extractBitmap(image: Image): Bitmap? {
         val plane = image.planes.firstOrNull() ?: return null
         val w = image.width
         val h = image.height
@@ -190,10 +229,22 @@ internal class ScreenCapture(
             }
             bmp.copyPixelsFromBuffer(ByteBuffer.wrap(compact, 0, total))
         }
+        return bmp
+    }
+
+    private fun compressOverview(hiRes: Bitmap): ByteArray? {
+        val shortEdge = minOf(hiRes.width, hiRes.height)
+        val scaled = if (shortEdge > OVERVIEW_SHORT_EDGE) {
+            val ratio = OVERVIEW_SHORT_EDGE.toFloat() / shortEdge
+            val sw = ((hiRes.width * ratio).toInt() / 2) * 2
+            val sh = ((hiRes.height * ratio).toInt() / 2) * 2
+            Bitmap.createScaledBitmap(hiRes, sw.coerceAtLeast(2), sh.coerceAtLeast(2), true)
+        } else hiRes
 
         val out = ByteArrayOutputStream(32768)
-        if (!bmp.compress(Bitmap.CompressFormat.JPEG, 68, out)) return null
-        return out.toByteArray()
+        val ok = scaled.compress(Bitmap.CompressFormat.JPEG, 68, out)
+        if (scaled !== hiRes) scaled.recycle()
+        return if (ok) out.toByteArray() else null
     }
 
     private fun frameSignature(bytes: ByteArray): Long {
@@ -222,15 +273,20 @@ internal class ScreenCapture(
             projection = null
             reusableBitmap?.recycle()
             reusableBitmap = null
+            latestHiResCopy.getAndSet(null)?.recycle()
             reusableRowBuffer = null
             thread.quitSafely()
         }
     }
 
     companion object {
+        private const val OVERVIEW_SHORT_EDGE = 540
+        private const val CAPTURE_SHORT_EDGE = 810
+
         fun captureSize(width: Int, height: Int): Pair<Int, Int> {
-            val longEdge = 270 * maxOf(width, height) / minOf(width, height) * 2
-            return if (width > height) longEdge to 540 else 540 to longEdge
+            val halfShort = CAPTURE_SHORT_EDGE / 2
+            val longEdge = halfShort * maxOf(width, height) / minOf(width, height) * 2
+            return if (width > height) longEdge to (halfShort * 2) else (halfShort * 2) to longEdge
         }
     }
 }

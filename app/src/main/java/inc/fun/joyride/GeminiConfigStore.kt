@@ -51,6 +51,10 @@ class GeminiConfigStore(context: Context) {
             prefs.edit().putString(KEY_VOICE, chosen).apply()
         }
 
+    var wakeWordRequired: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WORD, false)
+        set(value) { prefs.edit().putBoolean(KEY_WAKE_WORD, value).apply() }
+
     fun maskedKeyHint(): String {
         val key = readApiKey() ?: return ""
         return if (key.length <= 8) "••••••••" else "${key.take(4)}••••${key.takeLast(4)}"
@@ -116,6 +120,7 @@ class GeminiConfigStore(context: Context) {
         private const val KEY_FINGERPRINT = "api_key_fp"
         private const val KEY_MODE = "agent_mode"
         private const val KEY_VOICE = "talk_voice"
+        private const val KEY_WAKE_WORD = "wake_word_required"
         const val DEFAULT_VOICE = "Aoede"
         val VOICES = listOf("Aoede", "Kore", "Puck", "Charon", "Fenrir", "Zephyr")
 

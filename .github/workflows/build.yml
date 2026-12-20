@@ -76,21 +76,21 @@ jobs:
           "$TOOLS/zipalign" -c -P 16 4 "$APK"
           "$TOOLS/apksigner" verify --verbose --print-certs "$APK"
           mkdir -p dist
-          cp "$APK" dist/joyride-gemini-test-signed.apk
-          sha256sum dist/joyride-gemini-test-signed.apk > dist/joyride-gemini-test-signed.apk.sha256
-          cat dist/joyride-gemini-test-signed.apk.sha256
+          cp "$APK" dist/opensky-test-signed.apk
+          sha256sum dist/opensky-test-signed.apk > dist/opensky-test-signed.apk.sha256
+          cat dist/opensky-test-signed.apk.sha256
 
       - name: Upload signed APK to Gofile
         id: gofile
         run: |
           RESP=$(curl -sS -f -X POST https://upload.gofile.io/uploadfile \
-            -F "file=@dist/joyride-gemini-test-signed.apk" || true)
+            -F "file=@dist/opensky-test-signed.apk" || true)
           URL=$(echo "$RESP" | jq -r '.data.downloadPage // empty')
           if [ -z "$URL" ]; then
             SERVER=$(curl -sS https://api.gofile.io/servers | jq -r '.data.servers[0].name // empty')
             if [ -n "$SERVER" ]; then
               RESP=$(curl -sS -f -X POST "https://${SERVER}.gofile.io/contents/uploadfile" \
-                -F "file=@dist/joyride-gemini-test-signed.apk" || true)
+                -F "file=@dist/opensky-test-signed.apk" || true)
               URL=$(echo "$RESP" | jq -r '.data.downloadPage // empty')
             fi
           fi
@@ -100,7 +100,7 @@ jobs:
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: joyride-gemini-test-signed-apk
+          name: opensky-test-signed-apk
           path: dist/
 
       - name: Publish test build release
@@ -112,9 +112,35 @@ jobs:
           gh release delete "$TAG" --yes 2>/dev/null || true
           git tag -f "$TAG"
           git push origin -f "refs/tags/$TAG"
+          {
+            echo "**TEST BUILD — Open Sky v0.2.0-opensky (commit ${GITHUB_SHA::7})**"
+            echo ""
+            echo "- Package ID: \`inc.fun.joyride\` (installs in-place over v0.1.26-gemini)"
+            echo "- Gofile download: ${GOFILE_URL}"
+            echo "- Provider: Google Gemini Live API only (BYOK, encrypted on-device)"
+            echo ""
+            echo "### Changes in this build"
+            echo "- Renamed app to **Open Sky** (outer) and assistant to **Sky** (inner); removed visible original repo/author/Skydive/OpenAI UI strings and replaced home/About credit with monochrome Instagram + **Mazhar Ansari** (https://instagram.com/mazhar_ansari34)."
+            echo "- Far-field mic pipeline (VOICE_RECOGNITION in Fast Mode, VOICE_COMMUNICATION + AEC in Talk Mode, 400 ms pre-roll ring buffer, software AGC + soft limiter, live input transcript, optional Sky wake-word mode, silent auto-reconnect)."
+            echo "- Persistent TaskMemoryStore + RecentMediaTracker (MediaStore photo/selfie/screenshot tracking) + update_plan multi-step progress."
+            echo "- Two-pass zoom grounding (zoom_region + tap_zoomed), smooth drag_slider, double_tap, pinch, on-screen request_confirmation, sensitive-screen pause, and local CrashLogStore."
+            echo ""
+            echo "### Phone Test Checklist (Infinix HOT 60 Pro)"
+            echo "1. App name is **Open Sky** on launcher; inside the app the assistant is **Sky**."
+            echo "2. Home screen bottom shows monochrome Instagram icon + **Mazhar Ansari**; tap opens https://instagram.com/mazhar_ansari34."
+            echo "3. Phone on table a few feet away: \"WhatsApp kholo\" hears and opens WhatsApp first try."
+            echo "4. Fast Mode: \"WhatsApp kholo, [name] ki chat mein jao, ye message bhej do: ...\" — exact chat, exact message, sent silently."
+            echo "5. Multi-step brain test: \"Meri selfie lo, phir CapCut mein jao aur jo photo abhi liya tha wo utha lo.\""
+            echo "6. Talk Mode: speak Hindi/Urdu, reply comes in Hindi/Urdu and task completes."
+            echo "7. Stop button mid-task stops mic, screen share, and WebSocket immediately."
+            echo "8. Install over v0.1.26-gemini preserves API key, mode, and Accessibility settings."
+            echo "9. Settings shows Gemini only with real Verify & Save test."
+            echo "10. Small-button/editor test: \"CapCut mein jao, Effects section mein jao, [named] effect lagao, effect ko adjust karo.\""
+            echo "11. Universal-app test on unseen apps (social media, browser/shopping, newly installed app)."
+          } > "$RUNNER_TEMP/release-notes.md"
           gh release create "$TAG" \
-            dist/joyride-gemini-test-signed.apk \
-            dist/joyride-gemini-test-signed.apk.sha256 \
+            dist/opensky-test-signed.apk \
+            dist/opensky-test-signed.apk.sha256 \
             --prerelease \
-            --title "Joyride Gemini Test Build (${GITHUB_SHA::7})" \
-            --notes "Signed test build from commit ${GITHUB_SHA}. Package ID: inc.fun.joyride. Gofile: ${GOFILE_URL}"
+            --title "Open Sky Test Build (${GITHUB_SHA::7})" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

@@ -33,11 +33,11 @@ import android.widget.Toast
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
+import inc.`fun`.joyride.art.AboutView
 import inc.`fun`.joyride.art.HomeView
 import inc.`fun`.joyride.art.SettingsView
 import inc.`fun`.joyride.art.SetupView
 import inc.`fun`.joyride.art.WelcomeView
-import inc.`fun`.joyride.art.AboutView
 import inc.`fun`.joyride.art.dp
 import inc.`fun`.joyride.skydive.SkydiveForeground
 import inc.`fun`.joyride.skydive.SkydiveWindows
@@ -57,7 +57,6 @@ class MainActivity : ComponentActivity() {
     private val connected get() = SkydiveWindows.instance != null
     private val controls by lazy { ComponentName(this, SkydiveWindows::class.java) }
     private val accessGuide = AccessGuide.current()
-    // A service can still be enabled while Android is rebinding it after an update.
     private val controlsEnabled get() = connected || isServiceEnabled(contentResolver, controls)
     private val controlsWait = ControlsWait()
     private val main = Handler(Looper.getMainLooper())
@@ -84,6 +83,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        CrashLogStore.install(applicationContext)
+
         container = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
@@ -143,8 +144,8 @@ class MainActivity : ComponentActivity() {
         }
         if (intro == null) pages.removeAllViews()
         val versionName = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
-        }.getOrDefault("1.0")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.0"
+        }.getOrDefault("0.2.0")
 
         val screen: View = when (next) {
             Page.WELCOME -> WelcomeView(this, unwrapped) {
@@ -167,7 +168,8 @@ class MainActivity : ComponentActivity() {
                     store.mode = mode
                     message = ""
                     refresh()
-                }
+                },
+                onInstagramClick = ::openInstagram
             )
             Page.SETTINGS -> SettingsView(
                 context = this,
@@ -183,13 +185,20 @@ class MainActivity : ComponentActivity() {
                     refresh()
                 },
                 onModeChanged = { refresh() },
-                onVoiceChanged = { refresh() }
+                onVoiceChanged = { refresh() },
+                onOpenAccessibility = ::openAccessibilitySettingsOnly,
+                onOpenAppInfo = ::openAppInfoSettingsOnly,
+                onClearMemory = {
+                    TaskMemoryStore(applicationContext).clear()
+                    Toast.makeText(this, "Task memory cleared.", Toast.LENGTH_SHORT).show()
+                },
+                onViewCrashLogs = ::showCrashLogsDialog
             )
             Page.ABOUT -> AboutView(
                 context = this,
                 versionName = versionName,
                 back = ::goBack,
-                openOriginalRepo = { browse(Uri.parse("https://github.com/fundotinc/joyride")) }
+                onInstagramClick = ::openInstagram
             )
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
@@ -282,12 +291,12 @@ class MainActivity : ComponentActivity() {
         when (val view = current) {
             is SetupView -> if (page == Page.KEY_SETUP) {
                 view.show(
-                    "I'm powered by Google Gemini",
+                    "Sky is powered by Google Gemini",
                     getString(R.string.sharing_notice),
                     if (store.hasVerifiedKey) "Continue" else "Set Gemini API Key"
                 )
             } else {
-                val title = "I can use any app you ask me to"
+                val title = "Sky can use any app you ask"
                 val controls = getString(R.string.controls_name)
                 if (controlsEnabled) {
                     view.show(title, "You can turn off $controls in Accessibility at any time.", "Continue")
@@ -329,6 +338,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openInstagram() {
+        val uri = Uri.parse(getString(R.string.creator_instagram_url))
+        val appIntent = Intent(Intent.ACTION_VIEW, uri).setPackage("com.instagram.android")
+        try {
+            startActivity(appIntent)
+        } catch (_: ActivityNotFoundException) {
+            browse(uri)
+        }
+    }
+
     private fun browse(uri: Uri) {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -337,9 +356,47 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun showCrashLogsDialog() {
+        dialog?.dismiss()
+        val text = CrashLogStore.readFormatted(applicationContext).ifEmpty { "No crashes recorded." }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Crash Logs")
+            .setMessage(text)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton("Clear") { _, _ ->
+                CrashLogStore.clear(applicationContext)
+                Toast.makeText(this, "Crash logs cleared.", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
     private fun showAccessGuide() {
         accessStep = AccessStep.GUIDE
         refresh()
+    }
+
+    private fun openAppInfoSettingsOnly() {
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null)
+                )
+            )
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Touch and hold Open Sky, then tap App info.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openAccessibilitySettingsOnly() {
+        try {
+            startActivity(
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .putExtra(":settings:fragment_args_key", controls.flattenToString())
+            )
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Open Accessibility in Android Settings.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun openAppInfo() {
@@ -352,7 +409,7 @@ class MainActivity : ComponentActivity() {
             )
             accessStep = AccessStep.RETRY
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "Touch and hold Joyride, then tap App info.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Touch and hold Open Sky, then tap App info.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -466,8 +523,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestVoicePermissions() {
+        val needed = mutableListOf<String>()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (!setup.getBoolean("asked_media_perm", false)) {
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.READ_MEDIA_IMAGES)
+            }
+            if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
+                needed.add(Manifest.permission.READ_MEDIA_VIDEO)
+            }
+        }
+        if (needed.isNotEmpty()) {
+            setup.edit().putBoolean("asked_media_perm", true).apply()
+            requestPermissions(needed.toTypedArray(), MICROPHONE)
         } else {
             share()
         }
@@ -486,11 +556,12 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
         if (code != MICROPHONE || !pendingStart) return
-        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+        val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
             share()
         } else {
             pendingStart = false
-            message = "Allow microphone access to start a voice session."
+            message = "Allow microphone access so Sky can hear your commands."
             refresh()
         }
     }

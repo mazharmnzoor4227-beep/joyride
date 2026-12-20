@@ -3,12 +3,14 @@ package inc.`fun`.joyride.skydive
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
@@ -23,6 +25,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -35,10 +38,14 @@ internal class GeminiLiveSession(
     private val model: String,
     private val mode: AgentMode,
     private val voiceName: String,
+    private val wakeWordRequired: Boolean,
     private val permission: Intent,
     initialSize: Pair<Int, Int>,
     private val onConnected: () -> Unit,
-    private val onTranscript: (String) -> Unit,
+    private val onReconnecting: () -> Unit,
+    private val onInputTranscript: (String) -> Unit,
+    private val onOutputTranscript: (String) -> Unit,
+    private val onTurnComplete: () -> Unit,
     private val onExecuteTool: (ToolCallRequest, (JSONObject, Long) -> Unit) -> Unit,
     private val onResized: () -> Unit,
     private val onEnded: (String?) -> Unit
@@ -46,17 +53,22 @@ internal class GeminiLiveSession(
 
     private val main = Handler(Looper.getMainLooper())
     private val closed = AtomicBoolean(false)
+    @Volatile private var hasConnectedOnce = false
     @Volatile private var connected = false
+    @Volatile private var mediaStarted = false
     @Volatile private var executingTools = false
     @Volatile private var webSocket: WebSocket? = null
+    @Volatile private var reconnectAttempts = 0
 
-    private val wsExecutor = Executors.newSingleThreadExecutor { Thread(it, "Gemini-ToolWorker") }
+    private val wsExecutor = Executors.newSingleThreadExecutor { Thread(it, "Sky-ToolWorker") }
     private val audioOutQueue = LinkedBlockingQueue<ByteArray>(256)
+    private val audioProcessor = FarFieldAudioProcessor()
     private var audioOutThread: Thread? = null
     private var audioInThread: Thread? = null
     private var audioRecord: AudioRecord? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
+    private var autoGainControl: AutomaticGainControl? = null
     private var audioTrack: AudioTrack? = null
 
     private val screen = ScreenCapture(
@@ -79,6 +91,11 @@ internal class GeminiLiveSession(
         .build()
 
     fun start() {
+        openWebSocket()
+    }
+
+    private fun openWebSocket() {
+        if (closed.get()) return
         val request = Request.Builder()
             .url(GeminiKeyVerifier.liveWebSocketUrl(apiKey))
             .build()
@@ -89,43 +106,63 @@ internal class GeminiLiveSession(
                     ws.close(1000, "Closed")
                     return
                 }
-                val setupJson = GeminiLiveProtocol.buildSetupMessage(model, mode, voiceName)
+                val setupJson = GeminiLiveProtocol.buildSetupMessage(model, mode, voiceName, wakeWordRequired)
                 ws.send(setupJson.toString())
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
-                handleMessage(text)
+                handleMessage(ws, text)
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                handleMessage(bytes.utf8())
+                handleMessage(ws, bytes.utf8())
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
                 ws.close(1000, null)
-                if (!closed.get()) {
+                if (ws !== webSocket || closed.get()) return
+                if (code == 1000) {
+                    finish(null)
+                } else {
                     val msg = reason.takeIf { it.isNotBlank() } ?: "Gemini connection closed ($code)"
-                    finish(if (code == 1000) null else msg)
+                    tryReconnectOrFail(msg)
                 }
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (!closed.get()) {
-                    val safeMsg = response?.message?.takeIf { it.isNotBlank() }
-                        ?: t.message?.takeIf { it.isNotBlank() && !it.contains("key=") }
-                        ?: "Gemini connection failed (${t.javaClass.simpleName})"
-                    finish(safeMsg)
-                }
+                if (ws !== webSocket || closed.get()) return
+                val safeMsg = response?.message?.takeIf { it.isNotBlank() }
+                    ?: t.message?.takeIf { it.isNotBlank() && !it.contains("key=") }
+                    ?: "Gemini connection failed (${t.javaClass.simpleName})"
+                tryReconnectOrFail(safeMsg)
             }
         })
+    }
+
+    private fun tryReconnectOrFail(reason: String) {
+        if (closed.get()) return
+        connected = false
+        if (!hasConnectedOnce || reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+            finish(reason)
+            return
+        }
+        val attempt = ++reconnectAttempts
+        val delayMs = 800L shl (attempt - 1)
+        main.post { if (!closed.get()) onReconnecting() }
+        main.postDelayed({
+            if (!closed.get()) {
+                audioProcessor.reset()
+                openWebSocket()
+            }
+        }, delayMs)
     }
 
     fun resize(next: Pair<Int, Int>) {
         if (!closed.get()) screen.resize(next.first, next.second)
     }
 
-    private fun handleMessage(text: String) {
-        if (closed.get()) return
+    private fun handleMessage(ws: WebSocket, text: String) {
+        if (closed.get() || ws !== webSocket) return
         val events = GeminiLiveProtocol.parseServerMessage(text)
         for (event in events) {
             when (event) {
@@ -134,11 +171,19 @@ internal class GeminiLiveSession(
                     return
                 }
                 ServerEvent.SetupComplete -> {
-                    if (!connected) {
-                        connected = true
+                    reconnectAttempts = 0
+                    connected = true
+                    hasConnectedOnce = true
+                    if (!mediaStarted) {
+                        mediaStarted = true
                         startMedia()
-                        main.post { if (!closed.get()) onConnected() }
+                    } else {
+                        wsExecutor.execute {
+                            val latest = screen.grabFrame(afterMs = 0L, waitMs = 400L)
+                            if (latest != null && !closed.get()) sendVideoFrame(latest)
+                        }
                     }
+                    main.post { if (!closed.get()) onConnected() }
                 }
                 ServerEvent.Interrupted -> {
                     if (mode == AgentMode.TALK) flushPlayback()
@@ -146,15 +191,20 @@ internal class GeminiLiveSession(
                 is ServerEvent.AudioChunk -> {
                     if (mode == AgentMode.TALK) enqueuePlayback(event.base64Pcm)
                 }
+                is ServerEvent.InputTranscript -> {
+                    main.post { if (!closed.get()) onInputTranscript(event.text) }
+                }
                 is ServerEvent.OutputTranscript -> {
                     if (mode == AgentMode.TALK) {
-                        main.post { if (!closed.get()) onTranscript(event.text) }
+                        main.post { if (!closed.get()) onOutputTranscript(event.text) }
                     }
                 }
                 is ServerEvent.ToolCalls -> {
                     handleToolCalls(event.calls)
                 }
-                ServerEvent.TurnComplete -> Unit
+                ServerEvent.TurnComplete -> {
+                    main.post { if (!closed.get()) onTurnComplete() }
+                }
             }
         }
     }
@@ -165,6 +215,35 @@ internal class GeminiLiveSession(
             try {
                 for (call in calls) {
                     if (closed.get()) return@execute
+
+                    if (call.name == "zoom_region") {
+                        val x1 = call.args.optInt("x1", 0).coerceIn(0, 990)
+                        val y1 = call.args.optInt("y1", 0).coerceIn(0, 990)
+                        val x2 = call.args.optInt("x2", 1000).coerceIn(x1 + 10, 1000)
+                        val y2 = call.args.optInt("y2", 1000).coerceIn(y1 + 10, 1000)
+                        val crop = screen.grabZoomCrop(x1, y1, x2, y2)
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        var metaJson = JSONObject().put("ok", crop != null)
+                        main.post {
+                            if (closed.get()) latch.countDown()
+                            else onExecuteTool(call) { out, _ ->
+                                metaJson = out
+                                latch.countDown()
+                            }
+                        }
+                        runCatching { latch.await(4, TimeUnit.SECONDS) }
+                        if (crop != null && !closed.get()) {
+                            sendVideoFrame(crop)
+                            metaJson.put("ok", true)
+                                .put("zoomed_box", JSONArray().put(x1).put(y1).put(x2).put(y2))
+                                .put("note", "Zoomed crop sent. Use tap_zoomed(zx, zy) in 0..1000 of this cropped image.")
+                        } else {
+                            metaJson.put("ok", false).put("error", "Could not capture zoomed region")
+                        }
+                        webSocket?.send(GeminiLiveProtocol.buildToolResponseMessage(call.id, call.name, metaJson))
+                        continue
+                    }
+
                     val latch = java.util.concurrent.CountDownLatch(1)
                     var resultJson = JSONObject().put("ok", false).put("error", "Session ended")
                     var settleMs = 80L
@@ -179,7 +258,9 @@ internal class GeminiLiveSession(
                             }
                         }
                     }
-                    runCatching { latch.await(10, TimeUnit.SECONDS) }
+                    // Allow extra wait when user confirmation overlay is open.
+                    val waitSec = if (call.name == "request_confirmation") 45L else 12L
+                    runCatching { latch.await(waitSec, TimeUnit.SECONDS) }
                     if (closed.get()) return@execute
 
                     if (settleMs > 0L) {
@@ -205,20 +286,19 @@ internal class GeminiLiveSession(
     }
 
     private fun sendVideoFrame(jpeg: ByteArray) {
-        if (closed.get()) return
+        if (closed.get() || !connected) return
         val b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
         webSocket?.send(GeminiLiveProtocol.buildVideoInputMessage(b64))
     }
 
-    private fun sendAudioChunk(pcm: ByteArray, length: Int) {
-        if (closed.get() || length <= 0) return
-        val b64 = Base64.encodeToString(pcm, 0, length, Base64.NO_WRAP)
+    private fun sendAudioChunk(pcm: ByteArray) {
+        if (closed.get() || !connected || pcm.isEmpty()) return
+        val b64 = Base64.encodeToString(pcm, Base64.NO_WRAP)
         webSocket?.send(GeminiLiveProtocol.buildAudioInputMessage(b64))
     }
 
     private fun startMedia() {
         screen.start()
-        // Send an initial frame shortly after screen capture starts so Gemini sees the Home screen immediately.
         wsExecutor.execute {
             val initial = screen.grabFrame(afterMs = SystemClock.uptimeMillis(), waitMs = 1000L)
             if (initial != null && !closed.get()) sendVideoFrame(initial)
@@ -246,19 +326,38 @@ internal class GeminiLiveSession(
             ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
         }.getOrNull()
 
-        val recorder = createRecorder(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+        // Fast Mode has no speaker output, so VOICE_RECOGNITION maximizes far-field pickup.
+        // Talk Mode uses VOICE_COMMUNICATION so hardware AEC suppresses speaker echo.
+        val preferredSource = if (mode == AgentMode.FAST) {
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        } else {
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        }
+        val recorder = createRecorder(preferredSource)
+            ?: createRecorder(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
             ?: createRecorder(MediaRecorder.AudioSource.MIC)
+
         if (recorder == null) {
             finish("Could not initialize microphone.")
             return
         }
         audioRecord = recorder
+        val isDebug = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         runCatching {
-            if (AcousticEchoCanceler.isAvailable()) {
+            if (mode == AgentMode.TALK && AcousticEchoCanceler.isAvailable()) {
                 echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
             }
             if (NoiseSuppressor.isAvailable()) {
                 noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+            }
+            if (AutomaticGainControl.isAvailable()) {
+                autoGainControl = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
+            }
+            if (isDebug) {
+                Log.d(
+                    "OpenSky",
+                    "Audio FX active: AEC=${echoCanceler?.enabled == true}, NS=${noiseSuppressor?.enabled == true}, AGC=${autoGainControl?.enabled == true}"
+                )
             }
         }
         runCatching { recorder.startRecording() }.onFailure {
@@ -268,38 +367,19 @@ internal class GeminiLiveSession(
 
         audioInThread = Thread({
             val chunk = ByteArray(2560) // 80ms @ 16kHz 16-bit mono
-            val silence = ByteArray(2560)
-            var lastVoiceMs = 0L
             while (!closed.get()) {
                 val read = recorder.read(chunk, 0, chunk.size)
                 if (read > 0 && connected && !closed.get()) {
-                    val now = SystemClock.uptimeMillis()
-                    val rms = pcmRms(chunk, read)
-                    if (rms >= 160.0) {
-                        lastVoiceMs = now
-                        sendAudioChunk(chunk, read)
-                    } else if (lastVoiceMs > 0L && now - lastVoiceMs <= 1200L) {
-                        sendAudioChunk(silence, read)
+                    val outFrames = audioProcessor.process(chunk, read, SystemClock.uptimeMillis())
+                    for (frame in outFrames) {
+                        if (!closed.get() && connected) sendAudioChunk(frame)
                     }
                 } else if (read < 0) {
-                    Log.w("Joyride", "AudioRecord read error: $read")
+                    Log.w("OpenSky", "AudioRecord read error: $read")
                     break
                 }
             }
-        }, "Gemini-Mic").apply { start() }
-    }
-
-    private fun pcmRms(buf: ByteArray, length: Int): Double {
-        var sumSq = 0.0
-        val samples = length / 2
-        if (samples <= 0) return 0.0
-        var i = 0
-        while (i + 1 < length) {
-            val sample = ((buf[i + 1].toInt() shl 8) or (buf[i].toInt() and 0xff)).toDouble()
-            sumSq += sample * sample
-            i += 2
-        }
-        return kotlin.math.sqrt(sumSq / samples)
+        }, "Sky-Mic").apply { start() }
     }
 
     private fun startAudioOutput() {
@@ -342,10 +422,10 @@ internal class GeminiLiveSession(
                 } catch (_: InterruptedException) {
                     break
                 } catch (e: Exception) {
-                    Log.w("Joyride", "AudioTrack write error: ${e.javaClass.simpleName}")
+                    Log.w("OpenSky", "AudioTrack write error: ${e.javaClass.simpleName}")
                 }
             }
-        }, "Gemini-Speaker").apply { start() }
+        }, "Sky-Speaker").apply { start() }
     }
 
     private fun enqueuePlayback(base64Pcm: String) {
@@ -389,6 +469,8 @@ internal class GeminiLiveSession(
         echoCanceler = null
         runCatching { noiseSuppressor?.release() }
         noiseSuppressor = null
+        runCatching { autoGainControl?.release() }
+        autoGainControl = null
         runCatching {
             audioRecord?.stop()
             audioRecord?.release()
@@ -404,5 +486,9 @@ internal class GeminiLiveSession(
 
         wsExecutor.shutdownNow()
         client.dispatcher.executorService.shutdown()
+    }
+
+    companion object {
+        private const val MAX_RECONNECT_ATTEMPTS = 3
     }
 }

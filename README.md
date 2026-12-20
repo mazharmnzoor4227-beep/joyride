@@ -1,23 +1,21 @@
-# <img src="docs/icon.svg" width="40" height="40" align="absmiddle" alt=""> Joyride (Gemini Edition)
+# Open Sky
 
-Fork of [fundotinc/joyride](https://github.com/fundotinc/joyride) adapted to run on the **Google Gemini Live API** using your own Google AI Studio API key — no ChatGPT Pro subscription required.
+Open Sky is an Android voice and screen assistant (**Sky**) powered by the **Google Gemini Live API** using your own Google AI Studio API key.
 
-You’ll need an ARM64 phone running **Android 13 or later**.
+Requires an ARM64 phone running **Android 13 or later**.
 
 ## Modes
 
 Switch directly from the top toggle on the Home screen or in **Settings**:
 
-- **Fast Mode (default):** Silent execution. No voice replies, no questions, no waiting — speak a command and Joy executes immediately with a short on-screen status line.
-- **Talk Mode:** Normal voice conversation — replies in natural Hindi / Urdu voice while executing commands on your phone.
+- **Fast Mode (default):** Completely silent execution. No voice replies, no questions, short on-screen status line only.
+- **Talk Mode:** Natural Hindi / Urdu voice conversation while Sky executes commands on your phone.
 
-## How to use
+## Features
 
-1. Install the signed APK from GitHub Actions / Releases.
-2. Open **Settings** (or tap **Set Gemini API Key** during setup) and paste your free Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
-3. Tap **Verify & Save Key** — Joyride tests your key against the Gemini Live API before saving it encrypted on your device.
-4. Tap **Enable app access**, then turn on **Joyride Controls** in Android’s Accessibility settings.
-5. Choose **Fast** or **Talk** mode and tap **Start**.
+- **Far-field microphone pipeline:** `VOICE_RECOGNITION` (Fast Mode) / `VOICE_COMMUNICATION` + AEC (Talk Mode), 400 ms pre-roll ring buffer, software gain normalization, and live input transcript.
+- **Task memory & MediaStore tracking:** Remembers recent apps, chats, sliders, steps, and newly taken photos/selfies across multi-step tasks.
+- **Two-pass zoom grounding & full gestures:** Accessibility node-tree targeting (`tap_element`), zoomed crop grounding (`zoom_region` + `tap_zoomed`) for tiny toolbar/canvas icons, smooth slider drags (`drag_slider`), `double_tap`, `pinch`, and on-screen confirmation for risky actions.
 
 ## Develop
 
@@ -27,6 +25,4 @@ Use JDK 21 and Android SDK 37 (`compileSdk = 37`, Build Tools `36.0.0` or `37.0.
 ./gradlew testDebugUnitTest lintRelease assembleRelease
 ```
 
----
-
-[MIT License](LICENSE). Original Joyride by [fun.inc](https://fun.inc/) ([fundotinc/joyride](https://github.com/fundotinc/joyride)).
+[MIT License](LICENSE).

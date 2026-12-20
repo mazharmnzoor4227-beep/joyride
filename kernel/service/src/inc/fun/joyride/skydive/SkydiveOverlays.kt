@@ -73,7 +73,70 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         banner.dismiss()
     }
 
+    private var confirmPanel: View? = null
+
+    fun showConfirmation(summary: String, onDecision: (Boolean) -> Unit) {
+        dismissConfirmation()
+        val panel = LinearLayout(ax).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = GradientDrawable().apply {
+                setColor(0xf0141418.toInt())
+                cornerRadius = dp(20).toFloat()
+                setStroke(maxOf(1, dp(1)), 0x6667b3ff)
+            }
+            addView(TextView(ax).apply {
+                text = summary
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(Color.WHITE)
+            })
+            val row = LinearLayout(ax).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, dp(10), 0, 0)
+            }
+            fun btn(label: String, primary: Boolean, decision: Boolean) = Button(ax).apply {
+                text = label
+                isAllCaps = false
+                textSize = 13f
+                stateListAnimator = null
+                setTextColor(if (primary) Color.BLACK else Color.WHITE)
+                setPadding(dp(16), 0, dp(16), 0)
+                minWidth = 0
+                minHeight = dp(36)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(100).toFloat()
+                    setColor(if (primary) Color.WHITE else 0xff2b2b33.toInt())
+                }
+                setOnClickListener {
+                    dismissConfirmation()
+                    onDecision(decision)
+                }
+            }
+            row.addView(btn("Cancel", false, false))
+            row.addView(btn("Allow", true, true), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                marginStart = dp(8)
+            })
+            addView(row)
+        }
+        confirmPanel = panel
+        val params = layout(WRAP_CONTENT, WRAP_CONTENT, 0).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(48)
+            title = "Sky confirmation"
+        }
+        runCatching { wm.addView(panel, params) }
+    }
+
+    fun dismissConfirmation() {
+        val panel = confirmPanel ?: return
+        confirmPanel = null
+        if (panel.parent != null) runCatching { wm.removeViewImmediate(panel) }
+    }
+
     fun showEndPill(message: String): Boolean {
+        dismissConfirmation()
         if (SkydiveWindows.instance !== ax || layer.parent == null ||
             ax.getSystemService(android.app.KeyguardManager::class.java)!!.isKeyguardLocked ||
             !ax.getSystemService(android.os.PowerManager::class.java)!!.isInteractive) return false
@@ -100,13 +163,14 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         wm.addView(notice, layout(WRAP_CONTENT, WRAP_CONTENT, FLAG_NOT_TOUCHABLE).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = topInset + dp(6)
-            title = "Joyride session end"
+            title = "Sky session end"
         })
         ax.keepEndPill(notice, 5_000L)
         return true
     }
 
     override fun close() {
+        dismissConfirmation()
         targetChanged(false)
         if (layer.parent != null) wm.removeViewImmediate(layer)
     }

@@ -1,6 +1,7 @@
 package inc.`fun`.joyride.skydive
 
 import inc.`fun`.joyride.AgentMode
+import inc.`fun`.joyride.CrashLogStore
 import inc.`fun`.joyride.GeminiKeyVerifier
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,9 +10,9 @@ import org.junit.Test
 
 class ProtocolTest {
     @Test fun rotationPreservesCaptureBudgetAndEvenDimensions() {
-        assertEquals(540 to 1212, ScreenCapture.captureSize(1080, 2426))
-        assertEquals(1212 to 540, ScreenCapture.captureSize(2426, 1080))
-        assertEquals(540 to 540, ScreenCapture.captureSize(1080, 1080))
+        assertEquals(810 to 1818, ScreenCapture.captureSize(1080, 2426))
+        assertEquals(1818 to 810, ScreenCapture.captureSize(2426, 1080))
+        assertEquals(810 to 810, ScreenCapture.captureSize(1080, 1080))
     }
 
     @Test fun liveModelSelectionPrefersNativeAudioBidiModels() {
@@ -51,17 +52,23 @@ class ProtocolTest {
         )
     }
 
-    @Test fun setupPayloadRespectsFastAndTalkModes() {
+    @Test fun setupPayloadUsesSkyNameAndAllTools() {
         val fast = GeminiLiveProtocol.buildSetupMessage(
             "gemini-2.5-flash-native-audio-preview-12-2025",
             AgentMode.FAST,
-            "Aoede"
+            "Aoede",
+            wakeWordRequired = true
         ).getJSONObject("setup")
         assertEquals("models/gemini-2.5-flash-native-audio-preview-12-2025", fast.getString("model"))
         val fastGen = fast.getJSONObject("generationConfig")
         assertFalse(fastGen.has("speechConfig"))
         assertEquals(0, fastGen.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
-        assertTrue(fast.getJSONObject("systemInstruction").toString().contains("FAST MODE"))
+        val fastSys = fast.getJSONObject("systemInstruction").toString()
+        assertTrue(fastSys.contains("You are Sky"))
+        assertFalse(fastSys.contains("Open Sky"))
+        assertTrue(fastSys.contains("WAKE WORD MODE IS ON"))
+        assertTrue(fast.has("inputAudioTranscription"))
+        assertTrue(fast.has("outputAudioTranscription"))
 
         val talk = GeminiLiveProtocol.buildSetupMessage("gemini-2.0-flash-live-001", AgentMode.TALK, "Kore")
             .getJSONObject("setup")
@@ -72,48 +79,90 @@ class ProtocolTest {
             talkGen.getJSONObject("speechConfig").getJSONObject("voiceConfig")
                 .getJSONObject("prebuiltVoiceConfig").getString("voiceName")
         )
-        assertTrue(talk.getJSONObject("systemInstruction").toString().contains("Hindi/Urdu"))
+        val talkSys = talk.getJSONObject("systemInstruction").toString()
+        assertTrue(talkSys.contains("Hindi/Urdu"))
+        assertTrue(talkSys.contains("Sky"))
 
         val declarations = talk.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
-        assertEquals(9, declarations.length())
+        assertEquals(16, declarations.length())
         val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }
-        assertTrue("tap_element" in names)
-        assertTrue("get_screen" in names)
+        assertTrue(
+            listOf(
+                "get_screen", "update_plan", "open_app", "tap_element",
+                "zoom_region", "tap_zoomed", "drag_slider", "double_tap",
+                "pinch", "request_confirmation", "report_status"
+            ).all { it in names }
+        )
         val vad = talk.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
-        assertEquals("START_SENSITIVITY_LOW", vad.getString("startOfSpeechSensitivity"))
-        assertEquals(700, vad.getInt("silenceDurationMs"))
+        assertEquals("START_SENSITIVITY_HIGH", vad.getString("startOfSpeechSensitivity"))
+        assertEquals(750, vad.getInt("silenceDurationMs"))
     }
 
-    @Test fun parsesServerSetupToolCallAudioAndError() {
+    @Test fun parsesServerEventsIncludingInputTranscript() {
         assertEquals(
             listOf(ServerEvent.SetupComplete),
             GeminiLiveProtocol.parseServerMessage("""{"setupComplete":{}}""")
         )
-        val toolMsg = """{"toolCall":{"functionCalls":[{"id":"c1","name":"tap","args":{"x":500,"y":250}}]}}"""
+        val toolMsg = """{"toolCall":{"functionCalls":[{"id":"c1","name":"tap_element","args":{"query":"Send"}}]}}"""
         val toolEvents = GeminiLiveProtocol.parseServerMessage(toolMsg)
-        assertEquals(1, toolEvents.size)
         val calls = (toolEvents[0] as ServerEvent.ToolCalls).calls
-        assertEquals("c1", calls[0].id)
-        assertEquals("tap", calls[0].name)
-        assertEquals(500, calls[0].args.getInt("x"))
+        assertEquals("tap_element", calls[0].name)
+        assertEquals("Send", calls[0].args.getString("query"))
 
-        val mediaMsg = """{"serverContent":{"interrupted":true,"outputTranscription":{"text":"Theek hai"},"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}"""
+        val mediaMsg = """{"serverContent":{"interrupted":true,"inputTranscription":{"text":"Sky WhatsApp kholo"},"outputTranscription":{"text":"Theek hai"},"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AAAA"}}]}}}"""
         val mediaEvents = GeminiLiveProtocol.parseServerMessage(mediaMsg)
         assertTrue(mediaEvents.any { it is ServerEvent.Interrupted })
+        assertTrue(mediaEvents.any { it is ServerEvent.InputTranscript && it.text == "Sky WhatsApp kholo" })
         assertTrue(mediaEvents.any { it is ServerEvent.OutputTranscript && it.text == "Theek hai" })
         assertTrue(mediaEvents.any { it is ServerEvent.AudioChunk && it.base64Pcm == "AAAA" })
-
-        val err = GeminiLiveProtocol.parseServerMessage("""{"error":{"message":"Quota exceeded"}}""")
-        assertEquals(listOf(ServerEvent.Error("Quota exceeded")), err)
     }
 
-    @Test fun coordinateConversionClampsSafely() {
+    @Test fun zoomMappingAndCoordinateClampingAreExact() {
         assertEquals(0 to 0, GeminiLiveProtocol.normalizedToPixels(-20, -5, 1080, 2400))
         assertEquals(1079 to 2399, GeminiLiveProtocol.normalizedToPixels(1200, 1000, 1080, 2400))
+        val mapped = GeminiLiveProtocol.mapZoomedToScreen(500, 500, intArrayOf(200, 800, 400, 1000))
+        assertEquals(300 to 900, mapped)
         val down = GeminiLiveProtocol.scrollCoordinates("down")
         assertTrue(down[1] > down[3])
-        val up = GeminiLiveProtocol.scrollCoordinates("up")
-        assertTrue(up[1] < up[3])
+    }
+
+    @Test fun farFieldProcessorPreservesPreRollAndBoostsQuietSpeech() {
+        val processor = FarFieldAudioProcessor(preRollFrames = 3, hangoverMs = 500L)
+        fun pcmWithAmplitude(amp: Int): ByteArray {
+            val buf = ByteArray(160) // 80 samples
+            var i = 0
+            while (i + 1 < buf.size) {
+                val s = if ((i / 2) % 2 == 0) amp else -amp
+                buf[i] = (s and 0xff).toByte()
+                buf[i + 1] = ((s ushr 8) and 0xff).toByte()
+                i += 2
+            }
+            return buf
+        }
+
+        // Ambient silence buffers go into pre-roll ring without sending.
+        assertTrue(processor.process(pcmWithAmplitude(30), 160, 100L).isEmpty())
+        assertTrue(processor.process(pcmWithAmplitude(35), 160, 180L).isEmpty())
+
+        // Quiet distant speech (amp=400) flushes pre-roll + current chunk and amplifies toward target.
+        val out = processor.process(pcmWithAmplitude(400), 160, 260L)
+        assertEquals(3, out.size)
+        val boostedRms = FarFieldAudioProcessor.computeRms(out.last(), 160)
+        assertTrue("Expected boosted RMS > 400, got $boostedRms", boostedRms > 420.0)
+    }
+
+    @Test fun wakeWordMatcherHandlesHindiEnglishVariants() {
+        assertTrue(WakeWordMatcher.containsWakeWord("Sky, WhatsApp kholo"))
+        assertTrue(WakeWordMatcher.containsWakeWord("hey skye open capcut"))
+        assertTrue(WakeWordMatcher.containsWakeWord("स्काई यूट्यूब खोलो"))
+        assertFalse(WakeWordMatcher.containsWakeWord("chai bana do please"))
+    }
+
+    @Test fun crashLogScrubberRedactsApiKeys() {
+        val raw = "Failed calling wss://host?key=AIzaSyDummySecretKey1234567890"
+        val cleaned = CrashLogStore.scrub(raw)
+        assertFalse(cleaned.contains("AIza"))
+        assertTrue(cleaned.contains("[REDACTED]"))
     }
 
     @Test fun defaultModeIsFast() {

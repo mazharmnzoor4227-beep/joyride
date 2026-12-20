@@ -1,54 +1,55 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name" translatable="false">Joyride</string>
-    <string name="controls_name">Joyride Controls</string>
-    <string name="controls_wait">Connecting to Joyride Controls…</string>
-    <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
-    <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
-    <string name="home_credit">Uses your Gemini API key\nBased on <a href="https://github.com/fundotinc/joyride">Joyride by fun.inc</a> (MIT)</string>
+    <string name="app_name" translatable="false">Open Sky</string>
+    <string name="assistant_name" translatable="false">Sky</string>
+    <string name="controls_name">Sky Controls</string>
+    <string name="controls_wait">Connecting to Sky Controls…</string>
+    <string name="controls_timeout">Sky Controls didn’t connect. Tap Start to try again.</string>
+    <string name="controls_hint">Tap %1$s.\nBlocked? Return to Open Sky.</string>
+    <string name="creator_name" translatable="false">Mazhar Ansari</string>
+    <string name="creator_instagram_url" translatable="false">https://instagram.com/mazhar_ansari34</string>
     <string name="more_options">More options</string>
     <string name="settings">Settings</string>
     <string name="about">About</string>
     <string name="replay_setup">Replay setup</string>
     <string name="clear_key">Clear API key</string>
-    <string name="widget_name">Start Joyride</string>
-    <string name="widget_description">Start a voice session with Joy.</string>
+    <string name="widget_name">Start Sky</string>
+    <string name="widget_description">Start a voice session with Sky.</string>
     <string name="add_widget">Add Widget to Home</string>
     <string name="add_tile">Add to Quick Settings</string>
     <string name="tile_active">Active</string>
     <string name="tile_inactive">Inactive</string>
-    <string name="tile_already_added">Joyride is already in Quick Settings.</string>
-    <string name="manual_tile">Open Quick Settings, tap Edit, and add Joyride.</string>
-    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Joyride → Start Joyride.</string>
+    <string name="tile_already_added">Open Sky is already in Quick Settings.</string>
+    <string name="manual_tile">Open Quick Settings, tap Edit, and add Open Sky.</string>
+    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Open Sky → Start Sky.</string>
     <!-- The animation paints each dot independently. -->
     <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
-    <string name="listening">Listening</string>
-    <string name="voice_greeting">"Let's ride!"</string>
-    <string name="working">Working</string>
-    <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Joyride and tap Stop to end control.</string>
-    <string name="meet_joy">Open the foil pouch to meet Joy</string>
-    <string name="greeting">"Hi, I'm Joy."</string>
-    <string name="sharing_notice">While active, Joyride streams microphone audio and screen frames directly to Google Gemini using your own API key.</string>
-    <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
-    <string name="access_help_title">Did Android block Joyride?</string>
+    <string name="listening">Sky is listening</string>
+    <string name="voice_greeting">"Say \"Sky\" or speak"</string>
+    <string name="working">Sky is working</string>
+    <string name="access">During a session, Sky reads the active screen, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return and tap Stop to end control.</string>
+    <string name="meet_joy">Open the foil pouch to meet Sky</string>
+    <string name="greeting">"Hi, I'm Sky."</string>
+    <string name="sharing_notice">While active, Sky streams microphone audio and screen frames directly to Google Gemini using your own API key.</string>
+    <string name="enable_controls">Turn on %1$s to let Sky use any apps you have installed.</string>
+    <string name="access_help_title">Did Android block Sky?</string>
     <string name="access_help">In App info, tap ⋮ and choose\n<b>Allow restricted settings</b>.</string>
     <string name="open_app_info">Open App info</string>
     <string name="retry_title">Back to Accessibility</string>
     <string name="retry_help">Tap <b>^1</b>, then turn on\n<b>Use ^1</b>.</string>
     <string name="still_blocked">Still blocked?</string>
     <string name="open_accessibility">Open Accessibility</string>
-    <string name="start_voice">Start Joyride with voice</string>
-    <string name="stop_session">Stop Joyride</string>
-    <string name="session_active">Joyride is active</string>
+    <string name="start_voice">Start Sky with voice</string>
+    <string name="stop_session">Stop Sky</string>
+    <string name="session_active">Sky is active</string>
     <string name="pill_timeout">Max session length hit</string>
     <string name="mode_fast">Fast Mode</string>
     <string name="mode_fast_short">Fast</string>
     <string name="mode_fast_desc">Silent execution. No voice replies, no questions, full speed with a short status line.</string>
     <string name="mode_talk">Talk Mode</string>
     <string name="mode_talk_short">Talk</string>
-    <string name="mode_talk_desc">Voice conversation in Hindi / Urdu while executing your commands.</string>
+    <string name="mode_talk_desc">Voice conversation in Hindi / Urdu while Sky executes your commands.</string>
     <string name="key_missing_error">Gemini API key missing or unverified. Open Settings to save and verify your key.</string>
-    <string name="about_title">About Joyride</string>
-    <string name="about_body">An open-source Android voice and screen assistant powered by the Google Gemini Live API using your own Google AI Studio API key.\n\nYour API key is encrypted with Android Keystore and stays strictly on this device.</string>
-    <string name="about_credit_title">Original Project &amp; License</string>
-    <string name="about_credit_body">Forked from fundotinc/joyride (MIT License), originally created by Thomas Dimson and contributors at fun.inc.\n\nOriginal repository: https://github.com/fundotinc/joyride\n\nSetup artwork adapted from nOS setup (Apache-2.0, fun.inc).</string>
+    <string name="about_title">About Open Sky</string>
+    <string name="about_body">Open Sky lets you control your Android phone hands-free with Sky, powered by the Google Gemini Live API using your own Google AI Studio API key.\n\nYour API key is encrypted with Android Keystore and stays strictly on this device.</string>
+    <string name="did_not_catch">Didn\'t catch that — please repeat</string>
 </resources>

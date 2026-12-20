@@ -32,6 +32,7 @@ import inc.`fun`.joyride.AccessGuide
 import inc.`fun`.joyride.AgentMode
 import inc.`fun`.joyride.GeminiConfigStore
 import inc.`fun`.joyride.R
+import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlin.math.roundToInt
 
 internal fun Context.dp(value: Int) = (resources.displayMetrics.density * value).roundToInt()
@@ -369,12 +370,31 @@ internal class SetupView(
     }
 }
 
+private fun Context.instagramRow(onClick: () -> Unit): LinearLayout = LinearLayout(this).apply {
+    orientation = LinearLayout.HORIZONTAL
+    gravity = Gravity.CENTER
+    minimumHeight = dp(48)
+    setPadding(dp(16), dp(8), dp(16), dp(8))
+    isClickable = true
+    isFocusable = true
+    addView(ImageView(this@instagramRow).apply {
+        setImageResource(R.drawable.ic_instagram_bw)
+        contentDescription = "Instagram"
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }, LinearLayout.LayoutParams(dp(18), dp(18)))
+    addView(label(getString(R.string.creator_name), size = 14, color = ink, weight = 600).apply {
+        setPadding(dp(8), 0, 0, 0)
+    }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+    setOnClickListener { onClick() }
+}
+
 internal class HomeView(
     context: Context,
     start: () -> Unit,
     options: (View) -> Unit,
     initialMode: AgentMode = AgentMode.FAST,
-    private val onModeChange: (AgentMode) -> Unit = {}
+    private val onModeChange: (AgentMode) -> Unit = {},
+    onInstagramClick: () -> Unit = {}
 ) : FrameLayout(context) {
     private val art = context.illustration(SkyView.Scene.HOME)
     private val control = FrameLayout(context)
@@ -453,12 +473,7 @@ internal class HomeView(
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPagePadding()
-            addView(context.label(context.getText(R.string.home_credit), size = 14).apply {
-                // Match the bottom baseline of the standard setup captions.
-                setLastBaselineToBottomHeight(status.paint.fontMetricsInt.descent)
-                setLinkTextColor(ink)
-                movementMethod = LinkMovementMethod.getInstance()
-            })
+            addView(context.instagramRow(onInstagramClick), WRAP_CONTENT, WRAP_CONTENT)
         }
         addView(footer, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
         renderMode()
@@ -553,7 +568,11 @@ internal class SettingsView(
     private val onVerifyAndSave: (String) -> Unit,
     private val onClearKey: () -> Unit,
     private val onModeChanged: (AgentMode) -> Unit,
-    private val onVoiceChanged: (String) -> Unit
+    private val onVoiceChanged: (String) -> Unit,
+    private val onOpenAccessibility: () -> Unit,
+    private val onOpenAppInfo: () -> Unit,
+    private val onClearMemory: () -> Unit,
+    private val onViewCrashLogs: () -> Unit
 ) : LinearLayout(context) {
     private val keyInput = EditText(context).apply {
         hint = "Paste Gemini API key (AIza...)"
@@ -612,6 +631,13 @@ internal class SettingsView(
         onModeChanged(AgentMode.TALK)
         renderState(busy = false, statusText = null, isError = false)
     }
+    private val wakeCard = modeCard(
+        "Wake Word: \"Sky\"",
+        "Require saying \"Sky\" before acting inside a session. Idle background listening when stopped is disabled on Android 13+."
+    ) {
+        store.wakeWordRequired = !store.wakeWordRequired
+        renderState(busy = false, statusText = null, isError = false)
+    }
     private val voiceHeader = sectionLabel("Talk Mode Voice (Hindi / Urdu)")
     private val voiceRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
@@ -622,6 +648,9 @@ internal class SettingsView(
         addView(voiceRow)
     }
     private val voiceChips = mutableMapOf<String, Button>()
+    private val accessPermLabel = context.label("", size = 13, color = muted).apply { gravity = Gravity.START }
+    private val micPermLabel = context.label("", size = 13, color = muted).apply { gravity = Gravity.START }
+    private val mediaPermLabel = context.label("", size = 13, color = muted).apply { gravity = Gravity.START }
 
     init {
         orientation = VERTICAL
@@ -671,6 +700,7 @@ internal class SettingsView(
         addView(sectionLabel("Execution Mode").apply { topMargin(context.dp(24)) })
         addView(fastCard.root, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(8) })
         addView(talkCard.root, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(8) })
+        addView(wakeCard.root, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(12) })
 
         addView(voiceHeader.apply { topMargin(context.dp(20)) })
         for (voice in GeminiConfigStore.VOICES) {
@@ -685,6 +715,39 @@ internal class SettingsView(
             })
         }
         addView(voiceScroll, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(8) })
+
+        addView(sectionLabel("Permissions").apply { topMargin(context.dp(24)) })
+        val permCard = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(context.dp(16), context.dp(14), context.dp(16), context.dp(14))
+            background = GradientDrawable().apply {
+                cornerRadius = context.dp(16).toFloat()
+                setColor(0xff16161a.toInt())
+                setStroke(maxOf(1, context.dp(1)), 0xff2b2b33.toInt())
+            }
+            addView(accessPermLabel, MATCH_PARENT, WRAP_CONTENT)
+            addView(micPermLabel, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(6) })
+            addView(mediaPermLabel, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(6) })
+            val permButtons = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                addView(smallAction("Accessibility") { onOpenAccessibility() }, LayoutParams(WRAP_CONTENT, context.dp(36)))
+                addView(smallAction("App Permissions") { onOpenAppInfo() }, LayoutParams(WRAP_CONTENT, context.dp(36)).apply {
+                    marginStart = context.dp(8)
+                })
+            }
+            addView(permButtons, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(10) })
+        }
+        addView(permCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(8) })
+
+        addView(sectionLabel("Memory & Diagnostics").apply { topMargin(context.dp(24)) })
+        val diagRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            addView(smallAction("Clear Task Memory") { onClearMemory() }, LayoutParams(WRAP_CONTENT, context.dp(38)))
+            addView(smallAction("Crash Logs") { onViewCrashLogs() }, LayoutParams(WRAP_CONTENT, context.dp(38)).apply {
+                marginStart = context.dp(8)
+            })
+        }
+        addView(diagRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(8) })
 
         store.readApiKey()?.let { keyInput.setText(it) }
         renderState(busy = false, statusText = null, isError = false)
@@ -767,6 +830,7 @@ internal class SettingsView(
         }
         styleCard(fastCard, mode == AgentMode.FAST)
         styleCard(talkCard, mode == AgentMode.TALK)
+        styleCard(wakeCard, store.wakeWordRequired)
 
         val showVoice = mode == AgentMode.TALK
         voiceHeader.visibility = if (showVoice) VISIBLE else GONE
@@ -780,6 +844,15 @@ internal class SettingsView(
                 setColor(if (selected) Color.WHITE else 0xff232329.toInt())
             }
         }
+
+        val accessOn = SkydiveWindows.instance != null
+        val micOn = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val mediaOn = context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        accessPermLabel.text = "Sky Controls (Accessibility): ${if (accessOn) "Connected" else "Off"}"
+        micPermLabel.text = "Microphone: ${if (micOn) "Granted" else "Not granted"}"
+        mediaPermLabel.text = "Photos / Recent Media (for selfie tasks): ${if (mediaOn) "Granted" else "Not granted"}"
     }
 }
 
@@ -787,7 +860,7 @@ internal class AboutView(
     context: Context,
     versionName: String,
     back: () -> Unit,
-    openOriginalRepo: () -> Unit
+    onInstagramClick: () -> Unit
 ) : LinearLayout(context) {
     init {
         orientation = VERTICAL
@@ -817,37 +890,21 @@ internal class AboutView(
             gravity = Gravity.START
         }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(16) })
 
-        val creditBox = LinearLayout(context).apply {
+        val creatorCard = LinearLayout(context).apply {
             orientation = VERTICAL
-            setPadding(context.dp(16), context.dp(16), context.dp(16), context.dp(16))
+            gravity = Gravity.START
+            setPadding(context.dp(16), context.dp(14), context.dp(16), context.dp(14))
             background = GradientDrawable().apply {
                 cornerRadius = context.dp(16).toFloat()
                 setColor(0xff16161a.toInt())
                 setStroke(maxOf(1, context.dp(1)), 0xff2b2b33.toInt())
             }
-            addView(context.label(context.getString(R.string.about_credit_title), size = 15, color = ink, weight = 600).apply {
-                gravity = Gravity.START
-            }, MATCH_PARENT, WRAP_CONTENT)
-            addView(context.label(context.getString(R.string.about_credit_body), size = 14, color = muted).apply {
-                gravity = Gravity.START
-            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(8) })
-            addView(context.pill("View Original Repo (fundotinc/joyride)", primary = false) {
-                openOriginalRepo()
-            }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(14) })
+            addView(context.label("Creator", size = 13, color = muted).apply { gravity = Gravity.START })
+            addView(context.instagramRow(onInstagramClick), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                topMargin = context.dp(4)
+                marginStart = -context.dp(16)
+            })
         }
-        addView(creditBox, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(20) })
-
-        addView(context.label(
-            "MIT License\n\nCopyright (c) 2026 Thomas Dimson and contributors\n\n" +
-                "Permission is hereby granted, free of charge, to any person obtaining a copy " +
-                "of this software and associated documentation files (the \"Software\"), to deal " +
-                "in the Software without restriction, including without limitation the rights " +
-                "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell " +
-                "copies of the Software, subject to the above conditions.",
-            size = 12,
-            color = muted
-        ).apply {
-            gravity = Gravity.START
-        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(20) })
+        addView(creatorCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(24) })
     }
 }

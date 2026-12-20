@@ -78,12 +78,48 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
                 done(true)
             }
             "click" -> {
-                val holdMs = if (p.optString("mouse_button") == "right") 600L else 55L
+                val holdMs = if (p.optString("mouse_button") == "right") 650L else 60L
                 overlay.glideTo(x, y, 140)
                 main.postDelayed({
                     overlay.tapPulse(x, y)
                     dispatch(StrokeDescription(at(x, y), 0, holdMs), done)
                 }, 145)
+            }
+            "double_tap" -> {
+                overlay.glideTo(x, y, 140)
+                main.postDelayed({
+                    overlay.tapPulse(x, y)
+                    dispatch(StrokeDescription(at(x, y), 0, 45)) { firstOk ->
+                        if (!firstOk) {
+                            done(false)
+                        } else {
+                            main.postDelayed({
+                                overlay.tapPulse(x, y)
+                                dispatch(StrokeDescription(at(x, y), 0, 45), done)
+                            }, 75)
+                        }
+                    }
+                }, 145)
+            }
+            "pinch" -> {
+                val zoomIn = p.optBoolean("zoom_in", true)
+                val span = minOf(screen.width(), screen.height()) * 0.22f
+                val startOffset = if (zoomIn) span * 0.25f else span
+                val endOffset = if (zoomIn) span else span * 0.25f
+                val x1Start = (x - startOffset).coerceIn(10f, screen.width() - 10f)
+                val x1End = (x - endOffset).coerceIn(10f, screen.width() - 10f)
+                val x2Start = (x + startOffset).coerceIn(10f, screen.width() - 10f)
+                val x2End = (x + endOffset).coerceIn(10f, screen.width() - 10f)
+                val path1 = Path().apply { moveTo(x1Start, y); lineTo(x1End, y) }
+                val path2 = Path().apply { moveTo(x2Start, y); lineTo(x2End, y) }
+                overlay.glideTo(x, y, 100)
+                main.postDelayed({
+                    val gesture = GestureDescription.Builder()
+                        .addStroke(StrokeDescription(path1, 0, 320))
+                        .addStroke(StrokeDescription(path2, 0, 320))
+                        .build()
+                    dispatchBuilt(gesture, done)
+                }, 110)
             }
             "drag" -> when (phase) {
                 "down" -> {
@@ -109,11 +145,12 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
                 "" -> {
                     val endX = p.getInt("to_x") * sx
                     val endY = p.getInt("to_y") * sy
+                    val durationMs = p.optLong("duration_ms", 240L).coerceIn(120L, 1200L)
                     val path = at(x, y).apply { lineTo(endX, endY) }
                     overlay.glideTo(x, y, 110)
                     main.postDelayed({
-                        overlay.glideTo(endX, endY, 220)
-                        dispatch(StrokeDescription(path, 0, 220), done)
+                        overlay.glideTo(endX, endY, durationMs)
+                        dispatch(StrokeDescription(path, 0, durationMs), done)
                     }, 115)
                 }
                 else -> done(false)
@@ -123,14 +160,17 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     }
 
     private fun dispatch(stroke: StrokeDescription, done: (Boolean) -> Unit) {
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        dispatchBuilt(GestureDescription.Builder().addStroke(stroke).build(), done)
+    }
+
+    private fun dispatchBuilt(gesture: GestureDescription, done: (Boolean) -> Unit) {
         val callback = object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(description: GestureDescription) = done(true)
             override fun onCancelled(description: GestureDescription) = done(false)
         }
         val accepted = try { ax.dispatchGesture(gesture, callback, main) }
         catch (e: RuntimeException) {
-            Log.w("Joyride", "Touch dispatch failed", e)
+            Log.w("OpenSky", "Touch dispatch failed", e)
             false
         }
         if (!accepted) done(false)

@@ -66,7 +66,7 @@ class OverlayTest {
                 pointer.targetChanged(true)
                 pointer.greet()
                 assertTrue(bubble.isShown)
-                assertEquals("Let's ride!", words.text.toString())
+                assertEquals(words.context.getString(inc.`fun`.joyride.R.string.voice_greeting), words.text.toString())
             }
             // The reading interval starts after the persistent connection message.
             Thread.sleep(2700)
