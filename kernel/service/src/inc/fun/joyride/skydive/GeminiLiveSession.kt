@@ -255,16 +255,17 @@ internal class GeminiLiveSession(
                         continue
                     }
 
+                    val actionStartedAtMs = SystemClock.uptimeMillis()
                     val latch = java.util.concurrent.CountDownLatch(1)
                     var resultJson = JSONObject().put("ok", false).put("error", "Session ended")
-                    var settleMs = 80L
+                    var extraWaitMs = 0L
                     main.post {
                         if (closed.get()) {
                             latch.countDown()
                         } else {
                             onExecuteTool(call) { out, delayMs ->
                                 resultJson = out
-                                settleMs = delayMs
+                                extraWaitMs = delayMs
                                 latch.countDown()
                             }
                         }
@@ -274,16 +275,15 @@ internal class GeminiLiveSession(
                     runCatching { latch.await(waitSec, TimeUnit.SECONDS) }
                     if (closed.get()) return@execute
 
-                    val actionDoneAtMs = SystemClock.uptimeMillis()
-                    if (settleMs > 0L) {
-                        runCatching { Thread.sleep(settleMs) }
+                    if (extraWaitMs > 0L) {
+                        runCatching { Thread.sleep(extraWaitMs) }
                     }
                     if (closed.get()) return@execute
 
-                    val mutating = call.name != "get_screen" && call.name != "list_apps" && call.name != "update_plan"
+                    val mutating = call.name != "get_screen" && call.name != "list_apps"
                     val freshFrame = screen.grabFrame(
-                        afterMs = if (mutating) actionDoneAtMs else 0L,
-                        waitMs = if (mutating) 240L else 0L
+                        afterMs = if (mutating) actionStartedAtMs + 60L else 0L,
+                        waitMs = if (mutating) 110L else 0L
                     )
                     if (freshFrame != null) {
                         sendVideoFrame(freshFrame)

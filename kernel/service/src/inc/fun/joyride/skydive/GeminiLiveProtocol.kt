@@ -34,7 +34,7 @@ internal object GeminiLiveProtocol {
             - You have UNIVERSAL control over ANY Android app (social media, messaging, camera/gallery, video/photo editors, browsers, shopping, maps, music, settings, files, dialer/calls, or newly installed apps). Never refuse a normal app or claim an app is unsupported.
             - ROMAN ENGLISH TYPING RULE (MANDATORY — ADDENDUM A):
               When typing ANY message, caption, comment, search query, or note dictated in Hindi/Urdu, you MUST type the exact spoken Urdu/Hindi words using ONLY Roman/English letters (ASCII), NEVER Devanagari script (अ आ क...) and NEVER Urdu/Arabic script (ا ب ت...), and NEVER translate Urdu/Hindi speech into English sentences. Example: if user says "main aa raha hoon" -> type "main aa raha hoon" (NOT "मैं आ रहा हूँ", NOT "میں آ رہا ہوں", NOT "I am coming").
-            - MEMORY & MULTI-STEP PLANNING: Every tool response includes `memory` (`active_goal`, `recent_media` with exact `name`/`folder`/`seconds_ago`, `last_chat`, `previous_app_pkg`, `last_slider`, `recent_steps`). Use `update_plan(goal, current_step, total_steps, step_description)` for multi-step commands and execute steps sequentially without stopping to ask "next?".
+            - MEMORY & MULTI-STEP EXECUTION: Every tool response includes `memory` (`recent_media` with exact `name`/`folder`/`seconds_ago`, `last_chat`, `previous_app_pkg`, `last_slider`, `recent_steps`). Execute multi-step commands directly in sequence without calling any extra planning step or stopping to ask "next?".
             - Example memory flow: if user asks to take a selfie/photo and then pick it in another app (e.g. an editor or chat), open Camera, tap shutter, check `memory.recent_media[0]` for the exact new filename/recency, then open the target app and select THAT exact newest photo (verify on screen before confirming).
             - ACCURACY RULES (SET-OF-MARKS & HUMAN PHONE SKILLS):
               1. The screenshot shows Set-of-Marks numbered corner tags (`[0]`, `[1]`, `[2]`...) on clickable elements AND 200/400/600/800 edge coordinate ticks. Every `[id]` tag matches `nodes[id]`.
@@ -55,9 +55,8 @@ internal object GeminiLiveProtocol {
             AgentMode.FAST -> """
                 You are Sky, a silent, ultra-fast Android phone controller.
                 CRITICAL FAST MODE RULES:
-                - NEVER talk back, NEVER ask spoken questions, NEVER explain. Output tool calls only.
-                - Include a short 2-5 word English `status` on every tool call (e.g. "Opening Camera", "Adjusting glow 60%").
-                - When finished, call `report_status(status=..., done=true)` and stop silently.
+                - NEVER talk back, NEVER ask spoken questions, NEVER explain, NEVER output step text. Execute tool calls directly.
+                - When finished, call `report_status(status=..., done=true)` silently.
                 $commonRules
             """.trimIndent()
 
@@ -66,7 +65,6 @@ internal object GeminiLiveProtocol {
                 TALK MODE RULES:
                 - If you introduce yourself or reply, call yourself "Sky" (never "Open Sky").
                 - Speak naturally and concisely in Hindi/Urdu (or the user's language, 1-2 short sentences max) while executing tools right away.
-                - Include a short 2-5 word English `status` on tool calls for the screen banner.
                 $commonRules
             """.trimIndent()
         }
@@ -96,7 +94,7 @@ internal object GeminiLiveProtocol {
                 .put("parameters", schema)
         }
 
-        val statusProp = prop("STRING", "Short 2-5 word on-screen status line.")
+        val statusProp = prop("STRING", "Optional short internal note (not displayed on screen).")
 
         return JSONArray()
             .put(
@@ -104,19 +102,6 @@ internal object GeminiLiveProtocol {
                     "get_screen",
                     "Capture fresh screenshot, live Accessibility node tree (`nodes[]`), and task `memory`.",
                     mapOf("status" to statusProp)
-                )
-            )
-            .put(
-                fn(
-                    "update_plan",
-                    "Set or update the multi-step plan displayed on screen for compound tasks.",
-                    mapOf(
-                        "goal" to prop("STRING", "Overall user goal."),
-                        "current_step" to prop("INTEGER", "1-based step index currently starting."),
-                        "total_steps" to prop("INTEGER", "Total planned steps."),
-                        "step_description" to prop("STRING", "Short description of current step.")
-                    ),
-                    listOf("goal", "current_step", "total_steps", "step_description")
                 )
             )
             .put(

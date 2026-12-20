@@ -60,42 +60,26 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         targetChanged(false)
     }
 
-    private fun prepareBubble() {
-        if (greeting != null) return
-        greeting = SkydiveAnnouncement(context, GREETING_MS, besideCursor = true).apply {
-            // Keep the moving tip in front. A separate alpha layer would clip the soft shadow.
-            translationZ = -1f
-            forceHasOverlappingRendering(false)
-        }
-        addView(greeting, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-            rightMargin = (12*d).roundToInt()
-        })
-    }
+    private fun prepareBubble() = Unit
 
     fun connecting() {
-        prepareBubble()
-        connecting = true
-        greetingPending = true
-        showIfReady()
+        connecting = false
+        greetingPending = false
     }
 
     fun greet() {
-        if (greeting != null && !connecting) return
-        prepareBubble()
         connecting = false
-        greetingPending = true
-        if (!available) targetChanged(false) else showIfReady()
+        greetingPending = false
     }
 
     fun finishConnecting() {
         connecting = false
-        dismissGreeting()
-        if (!available) targetChanged(false)
+        greetingPending = false
     }
 
     fun dismissGreeting() {
         greetingPending = false
-        greeting?.fadeOut()
+        greeting?.dismiss()
     }
 
     fun targetChanged(available: Boolean) {
@@ -169,13 +153,13 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         greetingPending = !bubble.show(context.getString(text), persistent = connecting)
     }
 
-    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {
+    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 70) {
         available = true
         dismissGreeting()
         move(x, y, press, travelMs)
     }
 
-    fun glideTo(x: Float, y: Float, travelMs: Long = 105) {
+    fun glideTo(x: Float, y: Float, travelMs: Long = 70) {
         available = true
         dismissGreeting()
         move(x, y, false, travelMs)

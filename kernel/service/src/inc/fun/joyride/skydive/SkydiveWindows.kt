@@ -6,6 +6,7 @@ import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Rect
 import android.os.PowerManager
+import android.os.SystemClock
 import android.text.InputType
 import android.view.View
 import android.view.WindowManager
@@ -36,9 +37,49 @@ class SkydiveWindows : AccessibilityService() {
         return super.onUnbind(intent)
     }
     override fun onInterrupt() { SkydiveForeground.active?.end() }
+    @Volatile private var humanTouching = false
+    @Volatile private var humanTouchStartMs = 0L
+    @Volatile var lastHumanEventMs = 0L
+        private set
+    @Volatile private var injectingGesture = false
+    @Volatile private var lastGestureEndedMs = 0L
+
+    internal fun setInjectingGesture(active: Boolean) {
+        injectingGesture = active
+        if (!active) lastGestureEndedMs = SystemClock.uptimeMillis()
+    }
+
+    internal fun isHumanTouchActive(nowMs: Long = SystemClock.uptimeMillis()): Boolean {
+        if (!humanTouching) return false
+        if (nowMs - humanTouchStartMs > 900L) {
+            humanTouching = false
+            return false
+        }
+        return true
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val active = SkydiveForeground.active ?: return
-        if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) active.interruptInput()
+        val now = SystemClock.uptimeMillis()
+        val fromOwnGesture = injectingGesture || (now - lastGestureEndedMs < 140L)
+        if (!fromOwnGesture) {
+            when (event.eventType) {
+                AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> {
+                    humanTouching = true
+                    humanTouchStartMs = now
+                    lastHumanEventMs = now
+                    active.interruptInput()
+                }
+                AccessibilityEvent.TYPE_TOUCH_INTERACTION_END -> {
+                    humanTouching = false
+                    lastHumanEventMs = now
+                }
+                AccessibilityEvent.TYPE_VIEW_CLICKED,
+                AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                    lastHumanEventMs = now
+                }
+            }
+        }
         active.observe()
     }
 

@@ -144,13 +144,13 @@ class SkydiveForeground : android.app.Service() {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
-            mediaTracker = RecentMediaTracker(applicationContext, memory) { photoName ->
-                if (active === this) showStatus("Saved $photoName")
-            }.also { it.start() }
+            mediaTracker = RecentMediaTracker(applicationContext, memory).also { it.start() }
 
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
-            check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            if (ax.foregroundPackage() == packageName) {
+                ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            }
 
             val capSize = ScreenCapture.captureSize(screen.width(), screen.height())
             gemini = GeminiLiveSession(
@@ -208,7 +208,6 @@ class SkydiveForeground : android.app.Service() {
         val display = if (full.length > 52) "…${full.takeLast(50)}" else full
         if (WakeWordMatcher.containsWakeWord(full)) {
             MainActivity.update("Sky listening: $display")
-            controls?.announce("Sky: $display")
         } else {
             MainActivity.update("Heard: $display")
         }
@@ -261,7 +260,6 @@ class SkydiveForeground : android.app.Service() {
     private fun showStatus(status: String) {
         val clean = status.trim()
         if (clean.isEmpty()) return
-        controls?.announce(clean)
         MainActivity.update(clean)
     }
 
@@ -291,15 +289,12 @@ class SkydiveForeground : android.app.Service() {
         }
 
         turnHadToolAction = true
-        val statusArg = call.args.optString("status").trim()
-        if (statusArg.isNotEmpty() && call.name != "report_status") showStatus(statusArg)
-
         observe()
 
         fun respond(
             ok: Boolean,
             detail: String? = null,
-            settleMs: Long = 260L,
+            settleMs: Long = 160L,
             before: SkydiveWindows.ScreenSnapshot? = null,
             extra: JSONObject.() -> Unit = {}
         ) {
@@ -318,16 +313,16 @@ class SkydiveForeground : android.app.Service() {
             val out = JSONObject().put("ok", ok)
             if (!detail.isNullOrBlank()) out.put(if (ok) "info" else "error", detail)
             out.extra()
-            if (settleMs <= 60L) {
+            if (settleMs <= 50L) {
                 inspectAndAttach(out, before)
-                reply(out, settleMs)
+                reply(out, 0L)
             } else {
                 main.postDelayed({
                     if (active !== this) {
                         reply(JSONObject().put("ok", false).put("error", "Session ended"), 0L)
                     } else {
                         inspectAndAttach(out, before)
-                        reply(out, 60L)
+                        reply(out, 0L)
                     }
                 }, settleMs)
             }
@@ -346,15 +341,10 @@ class SkydiveForeground : android.app.Service() {
 
                 "update_plan" -> {
                     val goal = call.args.optString("goal").trim()
-                    val step = call.args.optInt("current_step", 1)
-                    val total = call.args.optInt("total_steps", 1)
                     val desc = call.args.optString("step_description").trim()
                     if (goal.isNotEmpty()) memory.recordGoal(goal)
-                    if (desc.isNotEmpty()) {
-                        memory.recordStep("Step $step/$total: $desc")
-                        showStatus("Step $step/$total — $desc")
-                    }
-                    respond(true, "Plan updated", settleMs = 20L)
+                    if (desc.isNotEmpty()) memory.recordStep(desc)
+                    respond(true, "OK", settleMs = 10L)
                 }
 
                 "zoom_region" -> {
@@ -452,17 +442,16 @@ class SkydiveForeground : android.app.Service() {
                         if (ok) {
                             memory.recordAppSwitch(pkg, label)
                             memory.recordStep("Opened $label")
-                            respond(true, "Opened $label", settleMs = 260L, before = beforeSnap) {
+                            respond(true, "Opened $label", settleMs = 130L, before = beforeSnap) {
                                 put("verified_foreground", true)
                                 put("launched_app", label)
                                 put("launched_package", pkg)
                             }
                         } else {
-                            showStatus("Failed to open $label")
                             respond(
                                 false,
                                 "$label did not open in foreground (foreground is $currentApp)",
-                                settleMs = 100L,
+                                settleMs = 80L,
                                 before = beforeSnap
                             ) {
                                 put("verified_foreground", false)
@@ -492,7 +481,7 @@ class SkydiveForeground : android.app.Service() {
                 "open_app_drawer" -> {
                     controls?.dismissGreeting()
                     openAppDrawerLikeHuman(beforeSnap, sw, sh) { ok, detail ->
-                        respond(ok, detail, settleMs = 260L, before = beforeSnap)
+                        respond(ok, detail, settleMs = 120L, before = beforeSnap)
                     }
                 }
 
@@ -532,7 +521,7 @@ class SkydiveForeground : android.app.Service() {
                             tapped,
                             if (tapped) "Tapped '$label' at [${matched.cx},${matched.cy}]"
                             else "Tap cancelled on '$label'",
-                            settleMs = 220L,
+                            settleMs = 150L,
                             before = beforeSnap
                         ) {
                             put("found", true)
@@ -568,7 +557,7 @@ class SkydiveForeground : android.app.Service() {
                         .put("mouse_button", if (longPress) "right" else "left")
                     gesture!!.apply(method, params, sw, sh) { ok ->
                         if (ok) memory.recordStep("${call.name} ($nx,$ny)")
-                        respond(ok, if (ok) "Tapped ($nx,$ny)" else "Tap cancelled by system", settleMs = 200L, before = beforeSnap)
+                        respond(ok, if (ok) "Tapped ($nx,$ny)" else "Tap cancelled by system", settleMs = 150L, before = beforeSnap)
                     }
                 }
 
@@ -613,7 +602,7 @@ class SkydiveForeground : android.app.Service() {
                         .put("from_y", p1y.coerceIn(1, sh - 2))
                         .put("to_x", p2x.coerceIn(1, sw - 2))
                         .put("to_y", p2y.coerceIn(1, sh - 2))
-                        .put("duration_ms", 280)
+                        .put("duration_ms", 210)
                     gesture!!.apply("drag", params, sw, sh) { ok ->
                         var scrolled = ok
                         if (!scrolled && (dir == "down" || dir == "up")) {
@@ -624,7 +613,7 @@ class SkydiveForeground : android.app.Service() {
                                 scrolled = scrollNode.performAction(act)
                             }
                         }
-                        respond(scrolled, if (scrolled) "Scrolled $dir" else "Scroll cancelled", settleMs = 380L, before = beforeSnap)
+                        respond(scrolled, if (scrolled) "Scrolled $dir" else "Scroll cancelled", settleMs = 240L, before = beforeSnap)
                     }
                 }
 
@@ -957,7 +946,7 @@ class SkydiveForeground : android.app.Service() {
                 .put("from_y", p1y.coerceIn(1, sh - 2))
                 .put("to_x", p2x.coerceIn(1, sw - 2))
                 .put("to_y", p2y.coerceIn(1, sh - 2))
-                .put("duration_ms", 260)
+                .put("duration_ms", 200)
             gesture!!.apply("drag", params, sw, sh) { swiped ->
                 main.postDelayed({
                     if (active !== this) return@postDelayed
@@ -990,7 +979,7 @@ class SkydiveForeground : android.app.Service() {
                         actOk || swiped,
                         if (actOk || swiped) "Opened App Library" else "Could not open App Library from launcher"
                     )
-                }, 380L)
+                }, 250L)
             }
         }
 
@@ -999,7 +988,7 @@ class SkydiveForeground : android.app.Service() {
         } else {
             main.postDelayed({
                 if (active !== this) done(false, "Session ended") else performDrawerSwipe()
-            }, 300L)
+            }, 220L)
         }
     }
 

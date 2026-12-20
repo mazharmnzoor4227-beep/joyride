@@ -84,11 +84,12 @@ class ProtocolTest {
         assertTrue(talkSys.contains("Sky"))
 
         val declarations = talk.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
-        assertEquals(18, declarations.length())
+        assertEquals(17, declarations.length())
         val names = (0 until declarations.length()).map { declarations.getJSONObject(it).getString("name") }
+        assertFalse("update_plan" in names)
         assertTrue(
             listOf(
-                "get_screen", "update_plan", "open_app", "list_apps", "open_app_drawer",
+                "get_screen", "open_app", "list_apps", "open_app_drawer",
                 "tap_element", "zoom_region", "tap_zoomed", "drag_slider", "double_tap",
                 "pinch", "request_confirmation", "report_status"
             ).all { it in names }
